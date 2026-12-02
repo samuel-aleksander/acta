@@ -1,0 +1,837 @@
+import { EventEmitter } from "node:events";
+import { existsSync } from "node:fs";
+import { mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { basename, dirname, join, relative, sep } from "node:path";
+import { watch, type FSWatcher } from "chokidar";
+import { VaultGit } from "./git.ts";
+import { newId, propertyKey, slugify } from "./ids.ts";
+import {
+  linkTarget,
+  parseMarkdown,
+  parseYaml,
+  rewriteLinks,
+  sanitizeTitle,
+  serializeMarkdown,
+  toLink,
+  toYaml,
+} from "./markdown.ts";
+import { applyQuery } from "./query.ts";
+import {
+  ActaError,
+  RESERVED_KEYS,
+  coerceValue,
+  collectOptionValues,
+  convertValue,
+  isOptionType,
+  nextColor,
+  validateProperty,
+  validateSchema,
+  validateView,
+} from "./schema.ts";
+import type {
+  Actor,
+  ChangeEvent,
+  DatabaseInfo,
+  DatabaseSchema,
+  Filter,
+  Page,
+  PageRef,
+  PageSummary,
+  PropertyDef,
+  ReverseProperty,
+  Sort,
+  ViewDef,
+} from "./types.ts";
+
+export const SCHEMA_FILE = "_database.yaml";
+const IGNORED_DIRS = new Set([".git", ".trash", ".obsidian", "node_modules"]);
+
+interface DbRecord {
+  id: string;
+  dir: string; // absolute
+  schema: DatabaseSchema;
+}
+
+interface PageRecord {
+  id: string;
+  database: string;
+  title: string;
+  file: string; // absolute
+  data: Record<string, unknown>;
+  body: string;
+  created: string;
+  updated: string;
+}
+
+export interface PageInput {
+  title?: string;
+  icon?: string | null;
+  properties?: Record<string, unknown>;
+  body?: string;
+}
+
+export interface NewDatabaseInput {
+  name: string;
+  id?: string;
+  icon?: string;
+  template?: string;
+  properties?: Record<string, PropertyDef & { name?: string }>;
+  views?: ViewDef[];
+}
+
+export interface QueryOptions {
+  view?: string | number;
+  filter?: Filter[];
+  sort?: Sort[];
+  limit?: number;
+}
+
+/** Local time without offset, e.g. 2026-12-02T13:18:12 (what you'd write by hand). */
+function localStamp(d = new Date()): string {
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 19);
+}
+const now = () => localStamp();
+
+/**
+ * The vault is the only code that reads or writes the markdown folder.
+ * The HTTP API (UI) and the MCP server both call into it.
+ */
+export class Vault extends EventEmitter {
+  private dbs = new Map<string, DbRecord>();
+  private pages = new Map<string, PageRecord>();
+  // abs path -> contents Acta wrote recently, so the watcher can tell our own writes from external edits
+  private recentWrites = new Map<string, { texts: string[]; at: number }>();
+  private touched = new Set<string>(); // vault-relative paths written by the current operation
+  private expectedRemovals = new Set<string>();
+  private lock: Promise<unknown> = Promise.resolve();
+  private watcher: FSWatcher | null = null;
+  private reloadTimer: NodeJS.Timeout | null = null;
+  private pendingExternal = new Set<string>();
+  readonly git: VaultGit;
+
+  constructor(
+    readonly root: string,
+    opts: { commitDebounceMs?: number } = {},
+  ) {
+    super();
+    this.git = new VaultGit(root, opts.commitDebounceMs);
+  }
+
+  // ---------------------------------------------------------------- lifecycle
+
+  async open({ watchFiles = true } = {}): Promise<void> {
+    await mkdir(this.root, { recursive: true });
+    await this.git.init();
+    this.touched.clear();
+    await this.loadAll();
+    if (this.touched.size) this.git.record("external", "Assign ids to pages added outside Acta", [...this.touched]);
+    if (watchFiles) this.startWatcher();
+  }
+
+  async close(): Promise<void> {
+    await this.watcher?.close();
+    await this.git.flush();
+  }
+
+  /**
+   * Serialize all mutations so files and memory never disagree. Each operation
+   * tracks the files it touched so its git commit contains only those.
+   */
+  private run<T>(actor: Actor, fn: () => Promise<T>): Promise<T> {
+    const task = async () => {
+      // Commit pending batched edits first, so Claude's commit holds only Claude's change.
+      if (actor === "claude") await this.git.flush();
+      this.touched.clear();
+      return fn();
+    };
+    const next = this.lock.then(task, task);
+    this.lock = next.catch(() => undefined);
+    return next;
+  }
+
+  private rel(file: string): string {
+    return relative(this.root, file).split(sep).join("/");
+  }
+
+  private changed(ev: ChangeEvent, message: string): void {
+    this.git.record(ev.actor, message, [...this.touched]);
+    this.emit("change", ev);
+  }
+
+  private async loadAll(): Promise<void> {
+    this.dbs.clear();
+    this.pages.clear();
+    const dirs = await this.findDatabaseDirs(this.root);
+    for (const dir of dirs) await this.loadDatabase(dir);
+  }
+
+  private async findDatabaseDirs(dir: string): Promise<string[]> {
+    const out: string[] = [];
+    const entries = await readdir(dir, { withFileTypes: true });
+    if (entries.some((e) => e.isFile() && e.name === SCHEMA_FILE)) out.push(dir);
+    for (const e of entries) {
+      if (e.isDirectory() && !IGNORED_DIRS.has(e.name) && !e.name.startsWith(".")) {
+        out.push(...(await this.findDatabaseDirs(join(dir, e.name))));
+      }
+    }
+    return out;
+  }
+
+  private dbIdFor(dir: string): string {
+    return relative(this.root, dir).split(sep).join("/");
+  }
+
+  private async loadDatabase(dir: string): Promise<void> {
+    const id = this.dbIdFor(dir);
+    let schema: DatabaseSchema;
+    try {
+      const raw = parseYaml<Partial<DatabaseSchema>>(await readFile(join(dir, SCHEMA_FILE), "utf8"));
+      schema = validateSchema({ ...raw, name: raw?.name ?? basename(dir) });
+    } catch (e) {
+      console.warn(`[acta] skipping database "${id}": ${(e as Error).message}`);
+      return;
+    }
+    this.dbs.set(id, { id, dir, schema });
+    for (const p of [...this.pages.values()]) if (p.database === id) this.pages.delete(p.id);
+    const files = (await readdir(dir, { withFileTypes: true })).filter((e) => e.isFile() && e.name.endsWith(".md"));
+    for (const f of files) await this.loadPage(id, join(dir, f.name));
+  }
+
+  private async loadPage(database: string, file: string): Promise<PageRecord | null> {
+    let text: string;
+    try {
+      text = await readFile(file, "utf8");
+    } catch {
+      return null;
+    }
+    const { data, body } = parseMarkdown(text);
+    const st = await stat(file);
+    let id = typeof data.id === "string" && data.id ? data.id : "";
+    const existing = id ? this.pages.get(id) : undefined;
+    const needsId = !id || (existing && existing.file !== file);
+    if (needsId) id = newId();
+    // Drop any stale record for this file (e.g. after an external edit).
+    for (const p of this.pages.values()) if (p.file === file && p.id !== id) this.pages.delete(p.id);
+    const rec: PageRecord = {
+      id,
+      database,
+      title: basename(file, ".md"),
+      file,
+      data: { ...data, id },
+      body,
+      created: typeof data.dateCreated === "string" ? data.dateCreated : localStamp(st.birthtime),
+      updated: typeof data.dateModified === "string" ? data.dateModified : localStamp(st.mtime),
+    };
+    this.pages.set(id, rec);
+    if (needsId) await this.writePage(rec); // persist the new id
+    return rec;
+  }
+
+  // ---------------------------------------------------------------- file io
+
+  private rememberWrite(file: string, text: string): void {
+    const prev = this.recentWrites.get(file);
+    const fresh = prev && Date.now() - prev.at < 60_000 ? prev.texts : [];
+    this.recentWrites.set(file, { texts: [...fresh.slice(-9), text], at: Date.now() });
+  }
+
+  private isOwnWrite(file: string, text: string): boolean {
+    const entry = this.recentWrites.get(file);
+    return !!entry && Date.now() - entry.at < 60_000 && entry.texts.includes(text);
+  }
+
+  private async writeText(file: string, text: string): Promise<void> {
+    await mkdir(dirname(file), { recursive: true });
+    this.rememberWrite(file, text);
+    this.touched.add(this.rel(file));
+    await writeFile(file, text, "utf8");
+  }
+
+  private async writePage(p: PageRecord): Promise<void> {
+    const { id, icon, dateCreated, dateModified, ...rest } = p.data;
+    const ordered: Record<string, unknown> = { id, ...(icon ? { icon } : {}), ...rest };
+    if (dateCreated) ordered.dateCreated = dateCreated;
+    if (dateModified) ordered.dateModified = dateModified;
+    await this.writeText(p.file, serializeMarkdown(ordered, p.body));
+  }
+
+  private async writeSchema(db: DbRecord): Promise<void> {
+    const header = `# Acta database schema. Edit in the app, or by hand.\n`;
+    await this.writeText(join(db.dir, SCHEMA_FILE), header + toYaml(db.schema));
+  }
+
+  private async moveFile(from: string, to: string): Promise<void> {
+    await mkdir(dirname(to), { recursive: true });
+    this.expectedRemovals.add(from);
+    this.touched.add(this.rel(from));
+    this.touched.add(this.rel(to));
+    const text = await readFile(from, "utf8");
+    this.rememberWrite(to, text);
+    await rename(from, to);
+  }
+
+  // ---------------------------------------------------------------- watcher
+
+  private startWatcher(): void {
+    this.watcher = watch(this.root, {
+      ignoreInitial: true,
+      ignored: (path) => {
+        const rel = relative(this.root, path);
+        return rel.split(sep).some((part) => IGNORED_DIRS.has(part) || (part.startsWith(".") && part.length > 1));
+      },
+      awaitWriteFinish: { stabilityThreshold: 120, pollInterval: 40 },
+    });
+    const onEvent = async (kind: "add" | "change" | "unlink", path: string) => {
+      if (!path.endsWith(".md") && !path.endsWith(SCHEMA_FILE)) return;
+      if (kind === "unlink") {
+        if (this.expectedRemovals.delete(path)) return;
+      } else {
+        // Several watcher events can arrive for quick successive writes; any
+        // content Acta wrote in the last minute counts as our own.
+        try {
+          if (this.isOwnWrite(path, await readFile(path, "utf8"))) return;
+        } catch {
+          /* deleted in the meantime: treat as external */
+        }
+      }
+      this.pendingExternal.add(path);
+      if (this.reloadTimer) clearTimeout(this.reloadTimer);
+      this.reloadTimer = setTimeout(() => void this.applyExternalChanges(), 200);
+    };
+    this.watcher.on("add", (p) => void onEvent("add", p));
+    this.watcher.on("change", (p) => void onEvent("change", p));
+    this.watcher.on("unlink", (p) => void onEvent("unlink", p));
+    this.watcher.on("addDir", () => undefined);
+  }
+
+  private applyExternalChanges(): Promise<void> {
+    const paths = [...this.pendingExternal];
+    this.pendingExternal.clear();
+    return this.run("external", async () => {
+      for (const path of paths) this.touched.add(this.rel(path));
+      const schemaDirs = new Set<string>();
+      for (const path of paths) {
+        if (path.endsWith(SCHEMA_FILE)) schemaDirs.add(dirname(path));
+      }
+      for (const dir of schemaDirs) {
+        if (existsSync(join(dir, SCHEMA_FILE))) await this.loadDatabase(dir);
+        else {
+          const id = this.dbIdFor(dir);
+          this.dbs.delete(id);
+          for (const p of [...this.pages.values()]) if (p.database === id) this.pages.delete(p.id);
+        }
+        this.changed({ kind: "database", database: this.dbIdFor(dir), actor: "external" }, `Edited schema of ${this.dbIdFor(dir)}`);
+      }
+      for (const path of paths) {
+        if (!path.endsWith(".md")) continue;
+        const db = this.dbs.get(this.dbIdFor(dirname(path)));
+        if (!db || schemaDirs.has(db.dir)) continue;
+        if (existsSync(path)) {
+          const rec = await this.loadPage(db.id, path);
+          if (rec) this.changed({ kind: "page", database: db.id, page: rec.id, actor: "external" }, `Edited "${rec.title}"`);
+        } else {
+          const rec = [...this.pages.values()].find((p) => p.file === path);
+          if (rec) {
+            this.pages.delete(rec.id);
+            this.changed({ kind: "page", database: db.id, page: rec.id, actor: "external" }, `Removed "${rec.title}"`);
+          }
+        }
+      }
+    });
+  }
+
+  // ---------------------------------------------------------------- reads
+
+  private requireDb(id: string): DbRecord {
+    const db = this.dbs.get(id);
+    if (!db) throw new ActaError(`Database "${id}" not found. Existing: ${[...this.dbs.keys()].join(", ") || "none"}.`, 404);
+    return db;
+  }
+
+  private requirePage(id: string): PageRecord {
+    const p = this.pages.get(id);
+    if (!p) throw new ActaError(`Page "${id}" not found.`, 404);
+    return p;
+  }
+
+  private reverseFor(dbId: string): ReverseProperty[] {
+    const out: ReverseProperty[] = [];
+    for (const db of this.dbs.values()) {
+      for (const [key, def] of Object.entries(db.schema.properties)) {
+        if (def.type === "relation" && def.database === dbId) {
+          out.push({
+            key: `${db.id}.${key}`,
+            name: def.reverse || db.schema.name,
+            sourceDatabase: db.id,
+            sourceProperty: key,
+          });
+        }
+      }
+    }
+    return out;
+  }
+
+  listDatabases(): DatabaseInfo[] {
+    return [...this.dbs.values()]
+      .map((db) => this.databaseInfo(db))
+      .sort((a, b) => a.schema.name.localeCompare(b.schema.name));
+  }
+
+  getDatabase(id: string): DatabaseInfo {
+    return this.databaseInfo(this.requireDb(id));
+  }
+
+  private databaseInfo(db: DbRecord): DatabaseInfo {
+    let pageCount = 0;
+    for (const p of this.pages.values()) if (p.database === db.id) pageCount++;
+    return { id: db.id, schema: db.schema, reverse: this.reverseFor(db.id), pageCount };
+  }
+
+  private findByTitle(dbId: string | undefined, title: string): PageRecord | undefined {
+    const t = title.toLowerCase();
+    let fallback: PageRecord | undefined;
+    for (const p of this.pages.values()) {
+      if (p.title.toLowerCase() !== t) continue;
+      if (!dbId || p.database === dbId) return p;
+      fallback ??= p;
+    }
+    return dbId ? undefined : fallback;
+  }
+
+  private ref(p: PageRecord): PageRef {
+    return { id: p.id, database: p.database, title: p.title };
+  }
+
+  private summarize(p: PageRecord, reverse?: ReverseProperty[]): PageSummary {
+    const db = this.requireDb(p.database);
+    const properties: Record<string, unknown> = {};
+    const relations: Record<string, PageRef[]> = {};
+    for (const [key, def] of Object.entries(db.schema.properties)) {
+      const v = p.data[key];
+      if (v === undefined || v === null || v === "") continue;
+      properties[key] = v;
+      if (def.type === "relation") {
+        const list = Array.isArray(v) ? v : [v];
+        relations[key] = list
+          .map((x) => linkTarget(x))
+          .filter((t): t is string => !!t)
+          .map((title) => {
+            const target = this.findByTitle(def.database, title);
+            return target ? this.ref(target) : { id: "", database: def.database ?? "", title };
+          });
+      }
+    }
+    const backlinks: Record<string, PageRef[]> = {};
+    for (const r of reverse ?? this.reverseFor(p.database)) {
+      const t = p.title.toLowerCase();
+      backlinks[r.key] = [...this.pages.values()]
+        .filter((src) => {
+          if (src.database !== r.sourceDatabase) return false;
+          const v = src.data[r.sourceProperty];
+          const list = Array.isArray(v) ? v : v ? [v] : [];
+          return list.some((x) => linkTarget(x)?.toLowerCase() === t);
+        })
+        .map((src) => this.ref(src));
+    }
+    return {
+      id: p.id,
+      database: p.database,
+      title: p.title,
+      icon: typeof p.data.icon === "string" ? p.data.icon : undefined,
+      properties,
+      relations,
+      backlinks,
+      created: p.created,
+      updated: p.updated,
+    };
+  }
+
+  queryPages(dbId: string, opts: QueryOptions = {}): { view?: ViewDef; pages: PageSummary[]; total: number } {
+    const db = this.requireDb(dbId);
+    let view: ViewDef | undefined;
+    if (opts.view !== undefined) {
+      view =
+        typeof opts.view === "number"
+          ? db.schema.views[opts.view]
+          : db.schema.views.find((v) => v.name.toLowerCase() === String(opts.view).toLowerCase());
+      if (!view) throw new ActaError(`View "${opts.view}" not found in ${dbId}.`, 404);
+    }
+    const reverse = this.reverseFor(dbId);
+    const all = [...this.pages.values()].filter((p) => p.database === dbId).map((p) => this.summarize(p, reverse));
+    const pages = applyQuery(all, db.schema, {
+      filter: [...(view?.filter ?? []), ...(opts.filter ?? [])],
+      sort: opts.sort?.length ? opts.sort : view?.sort,
+    });
+    return { view, pages: opts.limit ? pages.slice(0, opts.limit) : pages, total: pages.length };
+  }
+
+  getPage(id: string): Page {
+    const p = this.requirePage(id);
+    return { ...this.summarize(p), body: p.body, path: relative(this.root, p.file).split(sep).join("/") };
+  }
+
+  /** Find a page by id, or by title (optionally within a database). */
+  resolvePage(idOrTitle: string, dbId?: string): Page {
+    if (this.pages.has(idOrTitle)) return this.getPage(idOrTitle);
+    const p = this.findByTitle(dbId, linkTarget(idOrTitle) ?? idOrTitle);
+    if (!p) throw new ActaError(`No page "${idOrTitle}"${dbId ? ` in ${dbId}` : ""}.`, 404);
+    return this.getPage(p.id);
+  }
+
+  search(q: string, dbId?: string, limit = 20): PageRef[] {
+    const t = q.trim().toLowerCase();
+    const out: (PageRef & { score: number })[] = [];
+    for (const p of this.pages.values()) {
+      if (dbId && p.database !== dbId) continue;
+      const title = p.title.toLowerCase();
+      const score = !t ? 1 : title === t ? 3 : title.startsWith(t) ? 2 : title.includes(t) ? 1 : 0;
+      if (score) out.push({ ...this.ref(p), score });
+    }
+    return out
+      .sort((a, b) => b.score - a.score || a.title.localeCompare(b.title))
+      .slice(0, limit)
+      .map(({ score: _s, ...r }) => r);
+  }
+
+  // ---------------------------------------------------------------- database writes
+
+  createDatabase(input: NewDatabaseInput, actor: Actor): Promise<DatabaseInfo> {
+    return this.run(actor, async () => {
+      const id = slugify(input.id || input.name);
+      if (this.dbs.has(id) || existsSync(join(this.root, id))) {
+        throw new ActaError(`A database or folder named "${id}" already exists.`, 409);
+      }
+      const known = new Set([...this.dbs.keys(), id]);
+      const properties: Record<string, PropertyDef> = {};
+      for (const [rawKey, def] of Object.entries(input.properties ?? {})) {
+        const key = /^[A-Za-z_][A-Za-z0-9_]*$/.test(rawKey) ? rawKey : propertyKey(rawKey);
+        properties[key] = { ...def, name: def.name ?? (key === rawKey ? undefined : rawKey) };
+      }
+      const schema = validateSchema(
+        { name: input.name, icon: input.icon, template: input.template, properties, views: input.views },
+        known,
+      );
+      const db: DbRecord = { id, dir: join(this.root, ...id.split("/")), schema };
+      await mkdir(db.dir, { recursive: true });
+      this.dbs.set(id, db);
+      await this.writeSchema(db);
+      this.changed({ kind: "database", database: id, actor }, `Created database "${schema.name}"`);
+      return this.databaseInfo(db);
+    });
+  }
+
+  updateDatabase(id: string, patch: { name?: string; icon?: string | null; template?: string | null }, actor: Actor): Promise<DatabaseInfo> {
+    return this.run(actor, async () => {
+      const db = this.requireDb(id);
+      const next = { ...db.schema };
+      if (patch.name !== undefined) {
+        if (!patch.name.trim()) throw new ActaError("Database name can't be empty.");
+        next.name = patch.name.trim();
+      }
+      if (patch.icon !== undefined) next.icon = patch.icon || undefined;
+      if (patch.template !== undefined) next.template = patch.template || undefined;
+      db.schema = next;
+      await this.writeSchema(db);
+      this.changed({ kind: "database", database: id, actor }, `Updated database "${next.name}"`);
+      return this.databaseInfo(db);
+    });
+  }
+
+  addProperty(dbId: string, input: PropertyDef & { key?: string; name: string }, actor: Actor): Promise<{ key: string; database: DatabaseInfo }> {
+    return this.run(actor, async () => {
+      const db = this.requireDb(dbId);
+      let key = input.key || propertyKey(input.name);
+      const base = key;
+      for (let i = 2; key in db.schema.properties || RESERVED_KEYS.has(key); i++) key = `${base}${i}`;
+      const { key: _k, ...def } = input;
+      const prop = validateProperty(key, { ...def, name: input.name }, new Set(this.dbs.keys()));
+      db.schema = { ...db.schema, properties: { ...db.schema.properties, [key]: prop } };
+      await this.writeSchema(db);
+      this.changed({ kind: "database", database: dbId, actor }, `Added property "${input.name}" to ${db.schema.name}`);
+      return { key, database: this.databaseInfo(db) };
+    });
+  }
+
+  /**
+   * Change a property: display name, options, type (values are converted) or key
+   * (the frontmatter key is renamed in every page).
+   */
+  updateProperty(
+    dbId: string,
+    key: string,
+    patch: Partial<PropertyDef> & { key?: string },
+    actor: Actor,
+  ): Promise<{ key: string; database: DatabaseInfo; pagesChanged: number }> {
+    return this.run(actor, async () => {
+      const db = this.requireDb(dbId);
+      const old = db.schema.properties[key];
+      if (!old) throw new ActaError(`Property "${key}" not found in ${dbId}.`, 404);
+      const newKey = patch.key && patch.key !== key ? patch.key : key;
+      if (newKey !== key && newKey in db.schema.properties) throw new ActaError(`Property "${newKey}" already exists.`, 409);
+      const { key: _k, ...defPatch } = patch;
+      const merged: PropertyDef = { ...old, ...defPatch };
+      if (merged.type !== old.type && isOptionType(merged.type) && !defPatch.options) {
+        // Build options from the values that are already there.
+        const values = [...this.pages.values()].filter((p) => p.database === dbId).map((p) => convertValue(p.data[key], old, merged));
+        const opts = isOptionType(old.type) ? [...(old.options ?? [])] : [];
+        for (const v of collectOptionValues(values)) if (!opts.some((o) => o.value === v)) opts.push({ value: v, color: nextColor(opts) });
+        merged.options = opts;
+      }
+      if (merged.type !== "relation") {
+        delete merged.database;
+        delete merged.reverse;
+      }
+      const def = validateProperty(newKey, merged, new Set(this.dbs.keys()));
+      // Rewrite pages when the key or type changed.
+      let pagesChanged = 0;
+      if (newKey !== key || def.type !== old.type || (old.type === "relation" && def.database !== old.database)) {
+        for (const p of this.pages.values()) {
+          if (p.database !== dbId || !(key in p.data)) continue;
+          const value = def.type === old.type && def.database === old.database ? p.data[key] : convertValue(p.data[key], old, def);
+          const data: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(p.data)) {
+            if (k === key) {
+              if (value !== undefined) data[newKey] = value;
+            } else data[k] = v;
+          }
+          p.data = data;
+          await this.writePage(p);
+          pagesChanged++;
+        }
+      }
+      const properties: Record<string, PropertyDef> = {};
+      for (const [k, d] of Object.entries(db.schema.properties)) properties[k === key ? newKey : k] = k === key ? def : d;
+      const views = db.schema.views.map((v) => renameInView(v, key, newKey));
+      db.schema = { ...db.schema, properties, views: views.map((v) => validateView(v, { ...db.schema, properties })) };
+      await this.writeSchema(db);
+      this.changed({ kind: "database", database: dbId, actor }, `Updated property "${def.name ?? newKey}" in ${db.schema.name}`);
+      return { key: newKey, database: this.databaseInfo(db), pagesChanged };
+    });
+  }
+
+  removeProperty(dbId: string, key: string, actor: Actor): Promise<{ database: DatabaseInfo; pagesChanged: number }> {
+    return this.run(actor, async () => {
+      const db = this.requireDb(dbId);
+      const def = db.schema.properties[key];
+      if (!def) throw new ActaError(`Property "${key}" not found in ${dbId}.`, 404);
+      let pagesChanged = 0;
+      for (const p of this.pages.values()) {
+        if (p.database !== dbId || !(key in p.data)) continue;
+        const { [key]: _removed, ...rest } = p.data;
+        p.data = rest;
+        await this.writePage(p);
+        pagesChanged++;
+      }
+      const { [key]: _gone, ...properties } = db.schema.properties;
+      const schema = { ...db.schema, properties };
+      schema.views = db.schema.views
+        .map((v) => ({
+          ...v,
+          columns: v.columns?.filter((c) => c !== key),
+          filter: v.filter?.filter((f) => f.property !== key),
+          sort: v.sort?.filter((s) => s.property !== key),
+          groupBy: v.groupBy === key ? undefined : v.groupBy,
+        }))
+        .flatMap((v) => {
+          try {
+            return [validateView(v, schema)];
+          } catch {
+            return [{ name: v.name, type: "table" as const }];
+          }
+        });
+      db.schema = schema;
+      await this.writeSchema(db);
+      this.changed({ kind: "database", database: dbId, actor }, `Removed property "${def.name ?? key}" from ${db.schema.name}`);
+      return { database: this.databaseInfo(db), pagesChanged };
+    });
+  }
+
+  setViews(dbId: string, views: ViewDef[], actor: Actor): Promise<DatabaseInfo> {
+    return this.run(actor, async () => {
+      const db = this.requireDb(dbId);
+      const next = views.map((v) => validateView(v, db.schema));
+      db.schema = { ...db.schema, views: next.length ? next : [{ name: "Table", type: "table" }] };
+      await this.writeSchema(db);
+      this.changed({ kind: "database", database: dbId, actor }, `Updated views of ${db.schema.name}`);
+      return this.databaseInfo(db);
+    });
+  }
+
+  // ---------------------------------------------------------------- page writes
+
+  /** Turn validated input values into frontmatter values; adds unknown select options. */
+  private async applyProperties(db: DbRecord, data: Record<string, unknown>, props: Record<string, unknown>): Promise<boolean> {
+    let schemaChanged = false;
+    for (const [rawKey, raw] of Object.entries(props)) {
+      const key =
+        rawKey in db.schema.properties
+          ? rawKey
+          : Object.entries(db.schema.properties).find(([, d]) => d.name?.toLowerCase() === rawKey.toLowerCase())?.[0];
+      if (!key) {
+        throw new ActaError(
+          `Unknown property "${rawKey}" in ${db.id}. Properties: ${Object.keys(db.schema.properties).join(", ") || "none"}. Add it to the schema first.`,
+        );
+      }
+      const def = db.schema.properties[key];
+      let value = coerceValue(key, def, raw);
+      if (value !== undefined && isOptionType(def.type)) {
+        // Accept labels as well as values, and add new options like Notion does.
+        const values = (Array.isArray(value) ? value : [value]).map((v: string) => {
+          const hit = def.options?.find((o) => o.value === v || o.label?.toLowerCase() === v.toLowerCase() || o.value.toLowerCase() === v.toLowerCase());
+          if (hit) return hit.value;
+          const options = def.options ?? [];
+          options.push({ value: v, color: nextColor(options) });
+          def.options = options;
+          schemaChanged = true;
+          return v;
+        });
+        value = def.type === "multi_select" ? values : values[0];
+      }
+      if (value !== undefined && def.type === "relation") {
+        value = (value as string[]).map((t) => {
+          const target = this.pages.get(t) ?? this.findByTitle(def.database, t);
+          return toLink(target ? target.title : t);
+        });
+      }
+      if (value === undefined) delete data[key];
+      else data[key] = value;
+    }
+    if (schemaChanged) await this.writeSchema(db);
+    return schemaChanged;
+  }
+
+  private uniqueFile(db: DbRecord, title: string, except?: string): { title: string; file: string } {
+    let t = sanitizeTitle(title);
+    const base = t;
+    for (let i = 2; ; i++) {
+      const file = join(db.dir, `${t}.md`);
+      const taken = [...this.pages.values()].some((p) => p.file.toLowerCase() === file.toLowerCase() && p.id !== except);
+      if (!taken && (!existsSync(file) || this.pages.get(except ?? "")?.file === file)) return { title: t, file };
+      t = `${base} ${i}`;
+    }
+  }
+
+  createPage(dbId: string, input: PageInput, actor: Actor): Promise<Page> {
+    return this.run(actor, async () => {
+      const db = this.requireDb(dbId);
+      const { title, file } = this.uniqueFile(db, input.title || "Untitled");
+      const stamp = now();
+      const data: Record<string, unknown> = { id: newId() };
+      if (input.icon) data.icon = input.icon;
+      await this.applyProperties(db, data, input.properties ?? {});
+      data.dateCreated = stamp;
+      data.dateModified = stamp;
+      const rec: PageRecord = {
+        id: data.id as string,
+        database: dbId,
+        title,
+        file,
+        data,
+        body: input.body ?? db.schema.template ?? "",
+        created: stamp,
+        updated: stamp,
+      };
+      this.pages.set(rec.id, rec);
+      await this.writePage(rec);
+      this.changed({ kind: "page", database: dbId, page: rec.id, actor }, `Created "${title}" in ${db.schema.name}`);
+      return this.getPage(rec.id);
+    });
+  }
+
+  updatePage(id: string, input: PageInput, actor: Actor): Promise<Page> {
+    return this.run(actor, async () => {
+      const p = this.requirePage(id);
+      const db = this.requireDb(p.database);
+      const parts: string[] = [];
+      if (input.properties && Object.keys(input.properties).length) {
+        const data = { ...p.data };
+        await this.applyProperties(db, data, input.properties);
+        p.data = data;
+        parts.push(Object.keys(input.properties).join(", "));
+      }
+      if (input.icon !== undefined) {
+        if (input.icon) p.data.icon = input.icon;
+        else delete p.data.icon;
+        parts.push("icon");
+      }
+      if (input.body !== undefined) {
+        p.body = input.body;
+        parts.push("content");
+      }
+      if (input.title !== undefined && sanitizeTitle(input.title) !== p.title) {
+        const oldTitle = p.title;
+        const { title, file } = this.uniqueFile(db, input.title, p.id);
+        await this.moveFile(p.file, file);
+        p.file = file;
+        p.title = title;
+        await this.rewriteLinksEverywhere(oldTitle, title, p.id);
+        parts.push(`renamed from "${oldTitle}"`);
+      }
+      p.updated = now();
+      p.data.dateModified = p.updated;
+      await this.writePage(p);
+      this.changed({ kind: "page", database: p.database, page: p.id, actor }, `Edited "${p.title}"${parts.length ? ` (${parts.join("; ")})` : ""}`);
+      return this.getPage(p.id);
+    });
+  }
+
+  /** After a rename, update [[links]] in every page and loose note in the vault. */
+  private async rewriteLinksEverywhere(oldTitle: string, newTitle: string, skipId: string): Promise<void> {
+    const tracked = new Set<string>();
+    for (const p of this.pages.values()) {
+      tracked.add(p.file);
+      const before = serializeMarkdown(p.data, p.body);
+      const after = rewriteLinks(before, oldTitle, newTitle);
+      if (before === after) continue;
+      const parsed = parseMarkdown(after);
+      p.data = { ...parsed.data, id: p.id };
+      p.body = parsed.body;
+      if (p.id !== skipId) await this.writePage(p);
+    }
+    for (const file of await this.allMarkdownFiles(this.root)) {
+      if (tracked.has(file)) continue;
+      const text = await readFile(file, "utf8");
+      const next = rewriteLinks(text, oldTitle, newTitle);
+      if (next !== text) await this.writeText(file, next);
+    }
+  }
+
+  private async allMarkdownFiles(dir: string): Promise<string[]> {
+    const out: string[] = [];
+    for (const e of await readdir(dir, { withFileTypes: true })) {
+      if (e.isDirectory() && !IGNORED_DIRS.has(e.name) && !e.name.startsWith(".")) out.push(...(await this.allMarkdownFiles(join(dir, e.name))));
+      else if (e.isFile() && e.name.endsWith(".md")) out.push(join(dir, e.name));
+    }
+    return out;
+  }
+
+  /** Soft delete: the file moves to .trash/ (and stays in git history). */
+  deletePage(id: string, actor: Actor): Promise<{ trashedTo: string }> {
+    return this.run(actor, async () => {
+      const p = this.requirePage(id);
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+      const to = join(this.root, ".trash", p.database, `${p.title} (${stamp}).md`);
+      await this.moveFile(p.file, to);
+      this.recentWrites.delete(to);
+      this.pages.delete(id);
+      this.changed({ kind: "page", database: p.database, page: id, actor }, `Deleted "${p.title}"`);
+      return { trashedTo: relative(this.root, to).split(sep).join("/") };
+    });
+  }
+
+  history(limit?: number) {
+    return this.git.log(limit);
+  }
+}
+
+function renameInView(v: ViewDef, from: string, to: string): ViewDef {
+  if (from === to) return v;
+  const r = (k: string) => (k === from ? to : k);
+  return {
+    ...v,
+    groupBy: v.groupBy ? r(v.groupBy) : undefined,
+    columns: v.columns?.map(r),
+    filter: v.filter?.map((f) => ({ ...f, property: r(f.property) })),
+    sort: v.sort?.map((s) => ({ ...s, property: r(s.property) })),
+  };
+}

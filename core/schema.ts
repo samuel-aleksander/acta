@@ -1,0 +1,203 @@
+import {
+  COLORS,
+  PROPERTY_TYPES,
+  type Color,
+  type DatabaseSchema,
+  type PropertyDef,
+  type PropertyType,
+  type SelectOption,
+  type ViewDef,
+} from "./types.ts";
+import { linkTarget, toLink } from "./markdown.ts";
+
+/** Frontmatter keys managed by Acta itself; never usable as property keys. */
+export const RESERVED_KEYS = new Set(["id", "icon", "title", "dateCreated", "dateModified"]);
+
+export class ActaError extends Error {
+  constructor(
+    message: string,
+    public status = 400,
+  ) {
+    super(message);
+  }
+}
+
+export function isOptionType(t: PropertyType): boolean {
+  return t === "select" || t === "multi_select" || t === "status";
+}
+
+export function nextColor(options: SelectOption[]): Color {
+  const used = new Set(options.map((o) => o.color));
+  return COLORS.find((c) => !used.has(c) && c !== "gray") ?? COLORS[options.length % COLORS.length];
+}
+
+export function validateProperty(key: string, def: PropertyDef, knownDatabases?: Set<string>): PropertyDef {
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
+    throw new ActaError(`Property key "${key}" must be letters, digits or _ and not start with a digit.`);
+  }
+  if (RESERVED_KEYS.has(key)) throw new ActaError(`"${key}" is reserved and can't be used as a property key.`);
+  if (!def || !PROPERTY_TYPES.includes(def.type)) {
+    throw new ActaError(`Property "${key}" has unknown type "${def?.type}". Use one of: ${PROPERTY_TYPES.join(", ")}.`);
+  }
+  const out: PropertyDef = { type: def.type };
+  if (def.name && def.name !== key) out.name = String(def.name);
+  if (isOptionType(def.type)) {
+    const options: SelectOption[] = [];
+    for (const raw of def.options ?? []) {
+      const o: SelectOption = typeof raw === "string" ? { value: raw } : { ...raw, value: String(raw.value) };
+      if (!o.value || options.some((x) => x.value === o.value)) continue;
+      if (o.color && !COLORS.includes(o.color)) o.color = undefined;
+      if (!o.color) o.color = nextColor(options);
+      if (o.label === o.value) delete o.label;
+      options.push(o);
+    }
+    out.options = options;
+  }
+  if (def.type === "relation") {
+    if (!def.database) throw new ActaError(`Relation "${key}" needs a target database.`);
+    if (knownDatabases && !knownDatabases.has(def.database)) {
+      throw new ActaError(`Relation "${key}" points to unknown database "${def.database}".`);
+    }
+    out.database = def.database;
+    if (def.reverse) out.reverse = String(def.reverse);
+  }
+  if (def.type === "number" && def.unit) out.unit = String(def.unit);
+  return out;
+}
+
+export function validateSchema(input: Partial<DatabaseSchema>, knownDatabases?: Set<string>): DatabaseSchema {
+  if (!input || typeof input !== "object") throw new ActaError("Schema must be an object.");
+  const name = String(input.name ?? "").trim();
+  if (!name) throw new ActaError("Database needs a name.");
+  const properties: Record<string, PropertyDef> = {};
+  for (const [key, def] of Object.entries(input.properties ?? {})) {
+    properties[key] = validateProperty(key, def, knownDatabases);
+  }
+  const schema: DatabaseSchema = { name, properties, views: [] };
+  if (input.icon) schema.icon = String(input.icon);
+  if (input.template) schema.template = String(input.template);
+  schema.views = (input.views ?? []).map((v) => validateView(v, schema));
+  if (schema.views.length === 0) schema.views = [{ name: "Table", type: "table" }];
+  return schema;
+}
+
+export function validateView(v: ViewDef, schema: DatabaseSchema): ViewDef {
+  const name = String(v?.name ?? "").trim() || "View";
+  const type = v?.type === "board" ? "board" : "table";
+  const view: ViewDef = { name, type };
+  const known = (k: string) => k === "title" || k in schema.properties;
+  if (type === "board") {
+    const groupable = Object.entries(schema.properties).filter(([, d]) => d.type === "select" || d.type === "status");
+    const groupBy = v.groupBy && schema.properties[v.groupBy] ? v.groupBy : groupable[0]?.[0];
+    if (!groupBy) throw new ActaError(`Board view "${name}" needs a select or status property to group by.`);
+    view.groupBy = groupBy;
+  }
+  if (v.columns) view.columns = v.columns.filter((c) => c !== "title" && known(c));
+  if (v.filter?.length) view.filter = v.filter.filter((f) => f && known(f.property));
+  if (v.sort?.length) view.sort = v.sort.filter((s) => s && known(s.property)).map((s) => ({ property: s.property, direction: s.direction === "desc" ? "desc" : "asc" }));
+  return view;
+}
+
+// ---------- values ----------
+
+const DATE = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2})?)?$/;
+
+function asStringList(value: unknown): string[] {
+  if (value === undefined || value === null || value === "") return [];
+  if (Array.isArray(value)) return value.flatMap(asStringList);
+  return String(value)
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/**
+ * Normalize a value written by the UI or MCP for a property. Returns undefined to clear it.
+ * Relations are returned as an array of target titles (the vault turns them into links).
+ */
+export function coerceValue(key: string, def: PropertyDef, value: unknown): unknown {
+  if (value === undefined || value === null || value === "") return undefined;
+  switch (def.type) {
+    case "text":
+    case "url":
+      return String(value);
+    case "number": {
+      const n = typeof value === "number" ? value : Number(String(value).trim());
+      if (!Number.isFinite(n)) throw new ActaError(`"${key}" must be a number.`);
+      return n;
+    }
+    case "checkbox":
+      if (typeof value === "boolean") return value;
+      return ["true", "yes", "1", "x"].includes(String(value).toLowerCase());
+    case "date": {
+      const s = String(value).trim();
+      if (!DATE.test(s)) throw new ActaError(`"${key}" must be a date like 2026-12-31 or 2026-12-31T14:30.`);
+      return s;
+    }
+    case "select":
+    case "status": {
+      const list = asStringList(value);
+      return list[0];
+    }
+    case "multi_select": {
+      const list = [...new Set(asStringList(value))];
+      return list.length ? list : undefined;
+    }
+    case "relation": {
+      const raw = Array.isArray(value) ? value : [value];
+      const titles = raw.map((v) => linkTarget(v)).filter((t): t is string => !!t);
+      return titles.length ? [...new Set(titles)] : undefined;
+    }
+  }
+}
+
+/** Best-effort conversion of a stored value when a property changes type. */
+export function convertValue(value: unknown, from: PropertyDef, to: PropertyDef): unknown {
+  if (value === undefined || value === null || value === "") return undefined;
+  const asText = (): string => {
+    if (Array.isArray(value)) return value.map((v) => (from.type === "relation" ? linkTarget(v) : String(v))).join(", ");
+    if (from.type === "relation") return linkTarget(value) ?? "";
+    return String(value);
+  };
+  try {
+    switch (to.type) {
+      case "text":
+      case "url":
+        return asText() || undefined;
+      case "number": {
+        const n = Number(Array.isArray(value) ? value[0] : value);
+        return Number.isFinite(n) ? n : undefined;
+      }
+      case "checkbox":
+        return Boolean(value) && value !== "false";
+      case "date": {
+        const s = String(Array.isArray(value) ? value[0] : value);
+        return DATE.test(s) ? s : undefined;
+      }
+      case "select":
+      case "status":
+        return asStringList(asText())[0];
+      case "multi_select": {
+        const l = asStringList(asText());
+        return l.length ? l : undefined;
+      }
+      case "relation": {
+        const l = asStringList(Array.isArray(value) ? value.map((v) => linkTarget(v) ?? "") : asText());
+        return l.length ? l.map(toLink) : undefined;
+      }
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+/** Distinct option values present in a set of stored values. */
+export function collectOptionValues(values: unknown[]): string[] {
+  const seen = new Set<string>();
+  for (const v of values) for (const s of asStringList(v)) seen.add(s);
+  return [...seen];
+}
+
+export function optionLabel(def: PropertyDef, value: string): string {
+  return def.options?.find((o) => o.value === value)?.label ?? value;
+}

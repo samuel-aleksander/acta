@@ -1,0 +1,495 @@
+import { useState } from "react";
+import { api, propName, type DatabaseInfo, type Filter, type FilterOp, type PageSummary, type ViewDef } from "./api.ts";
+import { EmojiInput, goPage, PageLink, Popover, PropertyField, TYPE_ICONS, usePopover } from "./components.tsx";
+import { useLive, useLiveQuery } from "./live.tsx";
+import { AddPropertyMenu, PropertyMenu } from "./PropertyMenus.tsx";
+import { go } from "./router.ts";
+
+export function DatabaseView({ dbId, viewIndex = 0, databases }: { dbId: string; viewIndex?: number; databases: DatabaseInfo[] }) {
+  const { bump } = useLive();
+  const db = databases.find((d) => d.id === dbId);
+  const vi = db && viewIndex < db.schema.views.length ? viewIndex : 0;
+  const { data, error } = useLiveQuery(() => api.pages(dbId, vi), [dbId, vi]);
+  const [name, setName] = useState<string | null>(null);
+  const addView = usePopover();
+  const settings = usePopover();
+  if (!db) return <div className="empty">Database “{dbId}” not found.</div>;
+  const view = db.schema.views[vi];
+  const pages = data?.pages ?? [];
+
+  const createPage = async (title: string, properties: Record<string, unknown> = {}) => {
+    // New rows inherit simple "is" filters of the current view, like Notion.
+    const inherited: Record<string, unknown> = {};
+    for (const f of view.filter ?? []) if (f.op === "is" && f.property !== "title") inherited[f.property] = f.value;
+    try {
+      const page = await api.createPage(db.id, { title: title || "Untitled", properties: { ...inherited, ...properties } });
+      bump();
+      return page;
+    } catch (e) {
+      alert((e as Error).message);
+    }
+  };
+
+  return (
+    <div className="db-view">
+      <div className="db-header">
+        <EmojiInput value={db.schema.icon} placeholder="🗂️" onChange={(icon) => api.updateDatabase(db.id, { icon }).then(bump)} />
+        <input
+          className="db-title"
+          value={name ?? db.schema.name}
+          onChange={(e) => setName(e.target.value)}
+          onBlur={() => {
+            if (name !== null && name.trim() && name !== db.schema.name) void api.updateDatabase(db.id, { name: name.trim() }).then(bump);
+            setName(null);
+          }}
+          onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
+        />
+      </div>
+      <div className="view-bar">
+        <div className="tabs">
+          {db.schema.views.map((v, i) => (
+            <button key={i} className={`tab${i === vi ? " active" : ""}`} onClick={() => go({ name: "db", db: db.id, view: i })}>
+              {v.type === "board" ? "▥" : "▤"} {v.name}
+            </button>
+          ))}
+          <button className="tab add" onClick={addView.open} title="Add a view">
+            +
+          </button>
+        </div>
+        <div className="row">
+          <span className="muted small">{data ? `${data.total} page${data.total === 1 ? "" : "s"}` : ""}</span>
+          <button className="btn ghost small" onClick={settings.open}>
+            {(view.filter?.length ?? 0) + (view.sort?.length ?? 0) > 0 ? "● " : ""}View settings
+          </button>
+          <button className="btn primary small" onClick={() => createPage("Untitled").then((p) => p && goPage(p.id))}>
+            New
+          </button>
+        </div>
+      </div>
+      {error && <div className="error">{error}</div>}
+      {view.type === "board" ? (
+        <BoardView db={db} view={view} pages={pages} onCreate={createPage} />
+      ) : (
+        <TableView db={db} view={view} pages={pages} databases={databases} onCreate={createPage} />
+      )}
+      {addView.anchor && <AddViewMenu db={db} anchor={addView.anchor} onClose={addView.close} />}
+      {settings.anchor && <ViewSettings db={db} viewIndex={vi} anchor={settings.anchor} onClose={settings.close} />}
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ table
+
+function TableView({
+  db,
+  view,
+  pages,
+  databases,
+  onCreate,
+}: {
+  db: DatabaseInfo;
+  view: ViewDef;
+  pages: PageSummary[];
+  databases: DatabaseInfo[];
+  onCreate: (title: string) => Promise<unknown>;
+}) {
+  const keys = view.columns ?? Object.keys(db.schema.properties);
+  const [menu, setMenu] = useState<{ key: string; anchor: DOMRect } | null>(null);
+  const add = usePopover();
+  const [newTitle, setNewTitle] = useState("");
+  return (
+    <div className="table-wrap">
+      <table className="table">
+        <thead>
+          <tr>
+            <th className="col-title">
+              <span className="type-icon">{TYPE_ICONS.title}</span> Name
+            </th>
+            {keys.map((k) => (
+              <th key={k} onClick={(e) => setMenu({ key: k, anchor: e.currentTarget.getBoundingClientRect() })}>
+                <span className="type-icon">{TYPE_ICONS[db.schema.properties[k]?.type]}</span> {propName(k, db.schema.properties[k])}
+              </th>
+            ))}
+            {db.reverse.map((r) => (
+              <th key={r.key} className="computed" title={`Computed from ${r.sourceDatabase}`}>
+                <span className="type-icon">↖</span> {r.name}
+              </th>
+            ))}
+            <th className="col-add" onClick={add.open} title="Add a property">
+              +
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {pages.map((p) => (
+            <tr key={p.id}>
+              <td className="col-title" onClick={() => goPage(p.id)}>
+                <span className="row-icon">{p.icon ?? "📄"}</span>
+                <span className="row-title">{p.title}</span>
+                <span className="open-hint">Open</span>
+              </td>
+              {keys.map((k) => (
+                <td key={k}>
+                  <PropertyField db={db} page={p} propKey={k} />
+                </td>
+              ))}
+              {db.reverse.map((r) => (
+                <td key={r.key}>
+                  <span className="chips">
+                    {(p.backlinks[r.key] ?? []).map((b) => (
+                      <PageLink key={b.id} page={b} />
+                    ))}
+                  </span>
+                </td>
+              ))}
+              <td />
+            </tr>
+          ))}
+          <tr className="new-row">
+            <td colSpan={keys.length + db.reverse.length + 2}>
+              <input
+                className="new-input"
+                placeholder="+ New page"
+                value={newTitle}
+                onChange={(e) => setNewTitle(e.target.value)}
+                onKeyDown={async (e) => {
+                  if (e.key === "Enter" && newTitle.trim()) {
+                    await onCreate(newTitle.trim());
+                    setNewTitle("");
+                  }
+                }}
+              />
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      {menu && (
+        <PropertyMenu
+          db={db}
+          propKey={menu.key}
+          anchor={menu.anchor}
+          onClose={() => setMenu(null)}
+          usedBy={pages.filter((p) => p.properties[menu.key] !== undefined).length}
+        />
+      )}
+      {add.anchor && <AddPropertyMenu db={db} anchor={add.anchor} onClose={add.close} databases={databases} />}
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ board
+
+function BoardView({
+  db,
+  view,
+  pages,
+  onCreate,
+}: {
+  db: DatabaseInfo;
+  view: ViewDef;
+  pages: PageSummary[];
+  onCreate: (title: string, props?: Record<string, unknown>) => Promise<unknown>;
+}) {
+  const { bump } = useLive();
+  const groupKey = view.groupBy!;
+  const def = db.schema.properties[groupKey];
+  const [dragOver, setDragOver] = useState<string | null>(null);
+  const [adding, setAdding] = useState<string | null>(null);
+  const [title, setTitle] = useState("");
+  if (!def) return <div className="empty">This board groups by a property that no longer exists. Pick another in View settings.</div>;
+  const columns = [...(def.options ?? []).map((o) => ({ value: o.value, label: o.label ?? o.value, color: o.color })), { value: "", label: `No ${propName(groupKey, def)}`, color: undefined }];
+  const cardProps = (view.columns ?? Object.keys(db.schema.properties)).filter((k) => k !== groupKey).slice(0, 4);
+  const move = async (pageId: string, value: string) => {
+    try {
+      await api.updatePage(pageId, { properties: { [groupKey]: value || null } });
+    } catch (e) {
+      alert((e as Error).message);
+    }
+    bump();
+  };
+  return (
+    <div className="board">
+      {columns.map((col) => {
+        const items = pages.filter((p) => String(p.properties[groupKey] ?? "") === col.value);
+        if (col.value === "" && items.length === 0) return null;
+        return (
+          <div
+            key={col.value || "_none"}
+            className={`board-col${dragOver === col.value ? " over" : ""}`}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragOver(col.value);
+            }}
+            onDragLeave={() => setDragOver(null)}
+            onDrop={(e) => {
+              setDragOver(null);
+              const id = e.dataTransfer.getData("text/acta-page");
+              if (id) void move(id, col.value);
+            }}
+          >
+            <div className="board-col-head">
+              <span className={`chip c-${col.color ?? "gray"}`}>{col.label}</span>
+              <span className="muted small">{items.length}</span>
+            </div>
+            {items.map((p) => (
+              <div
+                key={p.id}
+                className="card"
+                draggable
+                onDragStart={(e) => e.dataTransfer.setData("text/acta-page", p.id)}
+                onClick={() => goPage(p.id)}
+              >
+                <div className="card-title">
+                  {p.icon && <span>{p.icon} </span>}
+                  {p.title}
+                </div>
+                {cardProps.map((k) =>
+                  p.properties[k] !== undefined || p.relations[k]?.length ? (
+                    <div key={k} className="card-prop" onClick={(e) => e.stopPropagation()}>
+                      <PropertyField db={db} page={p} propKey={k} />
+                    </div>
+                  ) : null,
+                )}
+              </div>
+            ))}
+            {adding === col.value ? (
+              <input
+                autoFocus
+                className="input"
+                placeholder="Title, then Enter"
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                onBlur={() => setAdding(null)}
+                onKeyDown={async (e) => {
+                  if (e.key === "Escape") setAdding(null);
+                  if (e.key === "Enter" && title.trim()) {
+                    await onCreate(title.trim(), col.value ? { [groupKey]: col.value } : {});
+                    setTitle("");
+                  }
+                }}
+              />
+            ) : (
+              <button className="btn ghost small add-card" onClick={() => setAdding(col.value)}>
+                + New
+              </button>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ views
+
+function AddViewMenu({ db, anchor, onClose }: { db: DatabaseInfo; anchor: DOMRect; onClose: () => void }) {
+  const { bump } = useLive();
+  const [name, setName] = useState("");
+  const groupable = Object.entries(db.schema.properties).filter(([, d]) => d.type === "select" || d.type === "status");
+  const add = async (type: "table" | "board") => {
+    const views = [...db.schema.views, { name: name.trim() || (type === "board" ? "Board" : "Table"), type, ...(type === "board" ? { groupBy: groupable[0]?.[0] } : {}) }];
+    try {
+      await api.setViews(db.id, views);
+      bump();
+      go({ name: "db", db: db.id, view: views.length - 1 });
+      onClose();
+    } catch (e) {
+      alert((e as Error).message);
+    }
+  };
+  return (
+    <Popover anchor={anchor} onClose={onClose}>
+      <div className="pad stack">
+        <input autoFocus className="input" placeholder="View name" value={name} onChange={(e) => setName(e.target.value)} />
+        <div className="row">
+          <button className="btn small" onClick={() => add("table")}>
+            ▤ Table
+          </button>
+          <button className="btn small" onClick={() => add("board")} disabled={!groupable.length} title={groupable.length ? "" : "Needs a select or status property"}>
+            ▥ Board
+          </button>
+        </div>
+      </div>
+    </Popover>
+  );
+}
+
+const OPS: { op: FilterOp; label: string; needsValue: boolean }[] = [
+  { op: "is", label: "is", needsValue: true },
+  { op: "is_not", label: "is not", needsValue: true },
+  { op: "contains", label: "contains", needsValue: true },
+  { op: "not_contains", label: "doesn't contain", needsValue: true },
+  { op: "is_empty", label: "is empty", needsValue: false },
+  { op: "is_not_empty", label: "is not empty", needsValue: false },
+  { op: "before", label: "is before", needsValue: true },
+  { op: "after", label: "is after", needsValue: true },
+  { op: "gt", label: ">", needsValue: true },
+  { op: "lt", label: "<", needsValue: true },
+];
+
+function ViewSettings({ db, viewIndex, anchor, onClose }: { db: DatabaseInfo; viewIndex: number; anchor: DOMRect; onClose: () => void }) {
+  const { bump } = useLive();
+  const view = db.schema.views[viewIndex];
+  const props = Object.entries(db.schema.properties);
+  const save = async (next: ViewDef | null) => {
+    const views = db.schema.views.flatMap((v, i) => (i === viewIndex ? (next ? [next] : []) : [v]));
+    try {
+      await api.setViews(db.id, views);
+    } catch (e) {
+      alert((e as Error).message);
+    }
+    bump();
+  };
+  const filters = view.filter ?? [];
+  const setFilter = (i: number, f: Filter | null) => save({ ...view, filter: filters.flatMap((x, j) => (j === i ? (f ? [f] : []) : [x])) });
+  const allCols = Object.keys(db.schema.properties);
+  const visible = new Set(view.columns ?? allCols);
+  const propOptions = [
+    <option key="title" value="title">
+      Name
+    </option>,
+    ...props.map(([k, d]) => (
+      <option key={k} value={k}>
+        {propName(k, d)}
+      </option>
+    )),
+  ];
+  return (
+    <Popover anchor={anchor} onClose={onClose} width={420}>
+      <div className="pad stack">
+        <div className="row">
+          <input className="input" defaultValue={view.name} onBlur={(e) => e.target.value.trim() && e.target.value !== view.name && save({ ...view, name: e.target.value.trim() })} />
+          <select className="input narrow" value={view.type} onChange={(e) => save({ ...view, type: e.target.value as ViewDef["type"] })}>
+            <option value="table">Table</option>
+            <option value="board">Board</option>
+          </select>
+        </div>
+        {view.type === "board" && (
+          <label className="row small">
+            Group by
+            <select className="input" value={view.groupBy} onChange={(e) => save({ ...view, groupBy: e.target.value })}>
+              {props
+                .filter(([, d]) => d.type === "select" || d.type === "status")
+                .map(([k, d]) => (
+                  <option key={k} value={k}>
+                    {propName(k, d)}
+                  </option>
+                ))}
+            </select>
+          </label>
+        )}
+        <div className="menu-label">Filters</div>
+        {filters.map((f, i) => {
+          const op = OPS.find((o) => o.op === f.op);
+          return (
+            <div key={i} className="row">
+              <select className="input" value={f.property} onChange={(e) => setFilter(i, { ...f, property: e.target.value })}>
+                {propOptions}
+              </select>
+              <select className="input" value={f.op} onChange={(e) => setFilter(i, { ...f, op: e.target.value as FilterOp })}>
+                {OPS.map((o) => (
+                  <option key={o.op} value={o.op}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+              {op?.needsValue && (
+                <FilterValue db={db} filter={f} onChange={(value) => setFilter(i, { ...f, value })} />
+              )}
+              <button className="btn ghost small" onClick={() => setFilter(i, null)}>
+                ×
+              </button>
+            </div>
+          );
+        })}
+        <button className="btn ghost small" onClick={() => save({ ...view, filter: [...filters, { property: props[0]?.[0] ?? "title", op: "is", value: "" }] })}>
+          + Add filter
+        </button>
+        <div className="menu-label">Sort</div>
+        {(view.sort ?? []).map((s, i) => (
+          <div key={i} className="row">
+            <select className="input" value={s.property} onChange={(e) => save({ ...view, sort: view.sort!.map((x, j) => (j === i ? { ...x, property: e.target.value } : x)) })}>
+              {propOptions}
+            </select>
+            <select className="input narrow" value={s.direction} onChange={(e) => save({ ...view, sort: view.sort!.map((x, j) => (j === i ? { ...x, direction: e.target.value as "asc" | "desc" } : x)) })}>
+              <option value="asc">Ascending</option>
+              <option value="desc">Descending</option>
+            </select>
+            <button className="btn ghost small" onClick={() => save({ ...view, sort: view.sort!.filter((_, j) => j !== i) })}>
+              ×
+            </button>
+          </div>
+        ))}
+        <button className="btn ghost small" onClick={() => save({ ...view, sort: [...(view.sort ?? []), { property: props[0]?.[0] ?? "title", direction: "asc" }] })}>
+          + Add sort
+        </button>
+        <div className="menu-label">Visible properties</div>
+        <div className="col-toggles">
+          {allCols.map((k) => (
+            <label key={k} className="row small">
+              <input
+                type="checkbox"
+                checked={visible.has(k)}
+                onChange={(e) => {
+                  const order = view.columns ?? allCols;
+                  const next = e.target.checked ? [...order.filter((c) => c !== k), k] : order.filter((c) => c !== k);
+                  void save({ ...view, columns: next.length === allCols.length && e.target.checked ? undefined : next });
+                }}
+              />
+              {propName(k, db.schema.properties[k])}
+            </label>
+          ))}
+        </div>
+        <div className="menu-sep" />
+        <button
+          className="btn ghost small danger"
+          disabled={db.schema.views.length <= 1}
+          onClick={() => {
+            if (confirm(`Delete view "${view.name}"? Pages are not affected.`)) {
+              void save(null);
+              go({ name: "db", db: db.id });
+              onClose();
+            }
+          }}
+        >
+          Delete view
+        </button>
+      </div>
+    </Popover>
+  );
+}
+
+function FilterValue({ db, filter, onChange }: { db: DatabaseInfo; filter: Filter; onChange: (v: unknown) => void }) {
+  const def = db.schema.properties[filter.property];
+  const [text, setText] = useState(String(filter.value ?? ""));
+  if (def && (def.type === "select" || def.type === "status" || def.type === "multi_select")) {
+    return (
+      <select className="input" value={String(filter.value ?? "")} onChange={(e) => onChange(e.target.value)}>
+        <option value="">—</option>
+        {(def.options ?? []).map((o) => (
+          <option key={o.value} value={o.value}>
+            {o.label ?? o.value}
+          </option>
+        ))}
+      </select>
+    );
+  }
+  if (def?.type === "checkbox") {
+    return (
+      <select className="input" value={String(filter.value ?? "true")} onChange={(e) => onChange(e.target.value === "true")}>
+        <option value="true">Checked</option>
+        <option value="false">Unchecked</option>
+      </select>
+    );
+  }
+  return (
+    <input
+      className="input"
+      type={def?.type === "date" ? "date" : def?.type === "number" ? "number" : "text"}
+      value={text}
+      onChange={(e) => setText(e.target.value)}
+      onBlur={() => onChange(def?.type === "number" ? Number(text) : text)}
+      onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
+    />
+  );
+}

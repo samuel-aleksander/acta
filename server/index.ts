@@ -1,0 +1,79 @@
+import { existsSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import express, { type NextFunction, type Request, type Response } from "express";
+import { createMcpExpressApp } from "@modelcontextprotocol/sdk/server/express.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { seedDemo, seedStarter } from "../core/seed.ts";
+import { Vault } from "../core/vault.ts";
+import { apiRouter } from "./api.ts";
+import { loadConfig } from "./config.ts";
+import { createMcpServer } from "./mcp.ts";
+
+const config = loadConfig();
+const vault = new Vault(config.vaultPath);
+await vault.open();
+if (config.seed === "demo") await seedDemo(vault);
+else await seedStarter(vault);
+
+// Binds to 127.0.0.1 with Host-header checks (DNS rebinding protection).
+const app = createMcpExpressApp({ host: "127.0.0.1" });
+app.use(express.json({ limit: "5mb" }));
+
+// Block cross-site requests: only same-machine pages may call the API.
+app.use((req: Request, res: Response, next: NextFunction) => {
+  const origin = req.headers.origin;
+  if (origin && !/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin)) {
+    res.status(403).json({ error: "Cross-origin requests are not allowed." });
+    return;
+  }
+  if (!["GET", "HEAD", "OPTIONS"].includes(req.method) && !req.is("application/json")) {
+    res.status(415).json({ error: "Send JSON." });
+    return;
+  }
+  next();
+});
+
+app.use("/api", apiRouter(vault));
+
+// MCP over Streamable HTTP (stateless: one server per request, sharing the vault).
+app.post("/mcp", async (req: Request, res: Response) => {
+  const server = createMcpServer(vault);
+  const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+  res.on("close", () => {
+    void transport.close();
+    void server.close();
+  });
+  try {
+    await server.connect(transport);
+    await transport.handleRequest(req, res, req.body);
+  } catch (e) {
+    console.error(e);
+    if (!res.headersSent) res.status(500).json({ jsonrpc: "2.0", error: { code: -32603, message: "Internal error" }, id: null });
+  }
+});
+app.all("/mcp", (_req: Request, res: Response) => {
+  res.status(405).json({ jsonrpc: "2.0", error: { code: -32000, message: "Method not allowed." }, id: null });
+});
+
+// Serve the built UI (npm start). In development, Vite serves it instead.
+const dist = join(dirname(fileURLToPath(import.meta.url)), "..", "web", "dist");
+if (existsSync(dist)) {
+  app.use(express.static(dist));
+  app.get(/^\/(?!api|mcp).*/, (_req: Request, res: Response) => res.sendFile(join(dist, "index.html")));
+}
+
+const httpServer = app.listen(config.port, "127.0.0.1", () => {
+  console.log(`\n  Acta is running`);
+  console.log(`  Vault:  ${config.vaultPath}`);
+  console.log(`  API:    http://localhost:${config.port}/api`);
+  console.log(`  MCP:    http://localhost:${config.port}/mcp\n`);
+});
+
+const shutdown = async () => {
+  httpServer.close();
+  await vault.close(); // commits any pending edits
+  process.exit(0);
+};
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);

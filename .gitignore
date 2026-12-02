@@ -1,0 +1,10 @@
+node_modules/
+web/dist/
+.demo-vault/
+acta.config.json
+.env
+.env.*
+*.db
+vault/
+.DS_Store
+.claude/settings.local.json
