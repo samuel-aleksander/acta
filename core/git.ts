@@ -54,6 +54,17 @@ export class VaultGit {
     }
   }
 
+  /** Files changed since the last commit (e.g. left over when the app was killed). */
+  async uncommittedPaths(): Promise<string[]> {
+    if (!this.enabled) return [];
+    try {
+      const out = await this.git(["ls-files", "-z", "--modified", "--others", "--deleted", "--exclude-standard"]);
+      return [...new Set(out.split("\0").filter(Boolean))];
+    } catch {
+      return [];
+    }
+  }
+
   /**
    * Record a change to some vault-relative paths. Claude's changes commit
    * immediately; others are batched. Each commit stages only its own paths,
@@ -67,7 +78,10 @@ export class VaultGit {
     for (const p of paths) this.pending.paths.add(p);
     if (this.timer) clearTimeout(this.timer);
     if (actor === "claude") void this.flush();
-    else this.timer = setTimeout(() => void this.flush(), this.debounceMs);
+    else {
+      this.timer = setTimeout(() => void this.flush(), this.debounceMs);
+      this.timer.unref(); // never keep the process alive just for a pending commit
+    }
   }
 
   flush(): Promise<unknown> {

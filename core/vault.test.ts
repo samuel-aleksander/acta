@@ -116,4 +116,22 @@ describe("vault", () => {
     assert.deepEqual(events, ["user", "user", "user"]);
     assert.equal(vault.getPage(p.id).body, "two");
   });
+
+  it("commits changes left over from a session that was killed", async () => {
+    const other = await mkdtemp(join(tmpdir(), "acta-test-"));
+    try {
+      const first = new Vault(other, { commitDebounceMs: 60_000 });
+      await first.open({ watchFiles: false });
+      await first.createDatabase({ name: "Notes" }, "user"); // pending, never flushed: simulates a kill
+      const second = new Vault(other, { commitDebounceMs: 10 });
+      await second.open({ watchFiles: false });
+      await wait(100);
+      await second.git.flush();
+      const log = await second.history(5);
+      assert.ok(log.some((c) => c.subject.startsWith("Save changes from the previous session")));
+      assert.deepEqual(await second.git.uncommittedPaths(), []);
+    } finally {
+      await rm(other, { recursive: true, force: true });
+    }
+  });
 });

@@ -63,7 +63,18 @@ if (existsSync(dist)) {
   app.get(/^\/(?!api|mcp).*/, (_req: Request, res: Response) => res.sendFile(join(dist, "index.html")));
 }
 
-const httpServer = app.listen(config.port, "127.0.0.1", () => {
+// Express 5 passes listen errors (e.g. port already in use) to this callback.
+const httpServer = app.listen(config.port, "127.0.0.1", (err?: Error) => {
+  if (err) {
+    const inUse = (err as NodeJS.ErrnoException).code === "EADDRINUSE";
+    console.error(
+      inUse
+        ? `\n  Port ${config.port} is already in use. Is Acta (or npm run demo) already running?\n  Stop it first, or set ACTA_PORT to use another port.\n`
+        : `\n  Could not start the server: ${err.message}\n`,
+    );
+    void vault.close().then(() => process.exit(1));
+    return;
+  }
   console.log(`\n  Acta is running`);
   console.log(`  Vault:  ${config.vaultPath}`);
   console.log(`  API:    http://localhost:${config.port}/api`);

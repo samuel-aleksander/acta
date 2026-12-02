@@ -125,6 +125,9 @@ export class Vault extends EventEmitter {
     this.touched.clear();
     await this.loadAll();
     if (this.touched.size) this.git.record("external", "Assign ids to pages added outside Acta", [...this.touched]);
+    // Changes that never got committed (app killed before its batch was saved).
+    const leftover = await this.git.uncommittedPaths();
+    if (leftover.length) this.git.record("user", "Save changes from the previous session", leftover);
     if (watchFiles) this.startWatcher();
   }
 
