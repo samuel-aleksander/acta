@@ -25,6 +25,14 @@ npm run dev       # uses ~/Documents/Acta by default; created with Projects + Ta
 
 To put the vault somewhere else, copy `acta.config.example.json` to `acta.config.json` (git-ignored) and set `vaultPath`, or set `ACTA_VAULT=/path/to/vault`.
 
+### Desktop app (macOS)
+
+```bash
+scripts/make-desktop-app.sh   # creates ~/Desktop/Acta.app
+```
+
+Double-clicking Acta.app opens http://localhost:4317 in your browser. If Acta isn't running yet, it starts it first (`npm start`, logging to `~/Library/Logs/Acta.log`). Drag it to the Dock or Applications if you like. It points at this checkout, so run the script again if you move the repo.
+
 ## How data is stored
 
 ```
@@ -112,7 +120,7 @@ For a vault created before the calendar existed, open Calendar and click **Turn 
 
 Acta mirrors your time blocks into Google Calendar, two ways:
 
-- **Each project gets its own Google calendar** ("Acta · Job search"), in the project's color. Tasks without a project go into a calendar called "Acta". Every time block becomes an event.
+- **Each project gets its own Google calendar** ("Acta · Job search"). Tasks without a project go into a calendar called "Acta". Every time block becomes an event. Google doesn't let Acta set calendar colors with its narrow access, so pick them yourself in Google Calendar; Acta won't overwrite them.
 - **Changes in Acta reach Google within a few seconds.** Moving or deleting an event in Google (on the web or your phone) updates the task in Acta within a minute, and right away when you open the Calendar screen.
 - **Acta decides titles and projects; Google can change times.** Events you create directly in an Acta calendar are ignored for now.
 - **Narrow access:** Acta asks only for `calendar.app.created`, so it can see and change only the calendars it created. Your other calendars stay private. The sign-in token is stored in the macOS Keychain.
