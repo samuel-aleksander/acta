@@ -151,15 +151,33 @@ export interface Page extends PageSummary {
 /** A planned block of time for a page (task) on the calendar. Times are local, "YYYY-MM-DDTHH:mm". */
 export interface TimeBlock {
   id: string;
+  /** For a repeating block: the first occurrence. */
   start: string;
   end: string;
+  /** Repeat rule (RRULE subset), e.g. "FREQ=WEEKLY;BYDAY=MO". */
+  repeat?: string;
+  /** Per-date changes to a repeating block: moved/resized, or skipped. */
+  exceptions?: BlockException[];
+}
+
+export interface BlockException {
+  /** Date of the original occurrence, "YYYY-MM-DD". */
+  date: string;
+  start?: string;
+  end?: string;
+  skip?: boolean;
 }
 
 export interface CalendarEvent {
   pageId: string;
   database: string;
   title: string;
+  /** The occurrence's actual times (for a repeating block, this one occurrence). */
   block: TimeBlock;
+  /** Repeating blocks: the occurrence's date ("YYYY-MM-DD"), its identity within the series. */
+  occurrence?: string;
+  /** Repeating blocks: true when this occurrence was moved on its own. */
+  changed?: boolean;
   color: Color;
   /** The page that gives this event its color, e.g. the task's project. */
   group?: PageRef;

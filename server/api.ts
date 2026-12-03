@@ -54,8 +54,30 @@ export function apiRouter(vault: Vault): Router {
   );
   r.get("/calendar/backlog", wrap((req) => vault.backlog({ group: q(req, "group") })));
   r.post("/pages/:id/blocks", wrap((req) => vault.scheduleBlock(p(req, "id"), req.body, "user")));
-  r.patch("/pages/:id/blocks/:block", wrap((req) => vault.moveBlock(p(req, "id"), p(req, "block"), req.body, "user")));
-  r.delete("/pages/:id/blocks/:block", wrap((req) => vault.removeBlock(p(req, "id"), p(req, "block"), "user")));
+  // Moving: for a repeating block, `occurrence` + scope "this" changes one date, "all" moves the series.
+  r.patch(
+    "/pages/:id/blocks/:block",
+    wrap((req) => {
+      const { start, end, occurrence, scope } = req.body ?? {};
+      const [id, block] = [p(req, "id"), p(req, "block")];
+      if (occurrence && scope === "all") return vault.shiftSeries(id, block, occurrence, { start, end }, "user");
+      if (occurrence) return vault.moveOccurrence(id, block, occurrence, { start, end }, "user");
+      return vault.moveBlock(id, block, { start, end }, "user");
+    }),
+  );
+  // Removing: scope "this" skips one date, "following" ends the series there, otherwise the whole block.
+  r.delete(
+    "/pages/:id/blocks/:block",
+    wrap((req) => {
+      const [id, block] = [p(req, "id"), p(req, "block")];
+      const occurrence = q(req, "occurrence");
+      const scope = q(req, "scope");
+      if (occurrence && scope === "this") return vault.skipOccurrence(id, block, occurrence, "user");
+      if (occurrence && scope === "following") return vault.endSeries(id, block, occurrence, "user");
+      return vault.removeBlock(id, block, "user");
+    }),
+  );
+  r.put("/pages/:id/blocks/:block/repeat", wrap((req) => vault.setRepeat(p(req, "id"), p(req, "block"), req.body?.repeat || null, "user")));
 
   r.get("/search", wrap((req) => vault.search(String(req.query.q ?? ""), req.query.db ? String(req.query.db) : undefined)));
   r.get("/history", wrap(() => vault.history(50)));

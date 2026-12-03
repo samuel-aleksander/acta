@@ -10,7 +10,8 @@ import {
 } from "./types.ts";
 import { linkTarget, toLink } from "./markdown.ts";
 import { newId } from "./ids.ts";
-import { ANY_DATABASE, type TimeBlock } from "./types.ts";
+import { ANY_DATABASE, type BlockException, type TimeBlock } from "./types.ts";
+import { formatRule, isOccurrence, parseRule, presetRule } from "./recurrence.ts";
 
 /** Frontmatter keys managed by Acta itself; never usable as property keys. */
 export const RESERVED_KEYS = new Set(["id", "icon", "title", "dateCreated", "dateModified"]);
@@ -119,8 +120,33 @@ export function normalizeBlocks(key: string, value: unknown): TimeBlock[] {
     if (!DATETIME.test(start) || !DATETIME.test(end)) {
       throw new ActaError(`"${key}" times must look like 2026-12-31T14:30 (local time).`);
     }
-    const block = { id: b.id ? String(b.id) : newId(), start: start.slice(0, 16), end: end.slice(0, 16) };
+    const block: TimeBlock = { id: b.id ? String(b.id) : newId(), start: start.slice(0, 16), end: end.slice(0, 16) };
     if (block.end <= block.start) throw new ActaError(`A time block must end after it starts (${block.start} – ${block.end}).`);
+    if (b.repeat) {
+      const text = presetRule(String(b.repeat), block.start) ?? String(b.repeat);
+      try {
+        block.repeat = formatRule(parseRule(text));
+      } catch (e) {
+        throw new ActaError((e as Error).message);
+      }
+      const exceptions: BlockException[] = [];
+      for (const ex of Array.isArray(b.exceptions) ? b.exceptions : []) {
+        const date = String(ex?.date ?? "").slice(0, 10);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new ActaError(`Exception dates must look like 2026-12-14.`);
+        if (ex.skip) {
+          exceptions.push({ date, skip: true });
+          continue;
+        }
+        const s = String(ex.start ?? "").slice(0, 16);
+        const e = String(ex.end ?? "").slice(0, 16);
+        if (!DATETIME.test(s) || !DATETIME.test(e) || e <= s) throw new ActaError(`The change for ${date} needs a valid start and end.`);
+        exceptions.push({ date, start: s, end: e });
+      }
+      // One entry per date; drop dates that are no longer part of the series.
+      const byDate = new Map(exceptions.map((x) => [x.date, x]));
+      const kept = [...byDate.values()].filter((x) => isOccurrence(block, x.date)).sort((x, y) => x.date.localeCompare(y.date));
+      if (kept.length) block.exceptions = kept;
+    }
     out.push(block);
   }
   return out.sort((a, b) => a.start.localeCompare(b.start));

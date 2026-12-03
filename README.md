@@ -86,6 +86,24 @@ timeBlocks:
     end: 2026-12-04T15:00
 ```
 
+**Repeating blocks:** click a block and choose **Repeat** (daily, weekdays, weekly, every 2 weeks, monthly). When you drag or delete one occurrence, Acta asks whether you mean **only this event** or **all events** (deleting also offers "this and following"). One-off changes are saved per date on the block:
+
+```yaml
+timeBlocks:
+  - id: mx6nz3vp-f0ymn4
+    start: 2026-12-07T22:00
+    end: 2026-12-07T23:00
+    repeat: FREQ=WEEKLY;BYDAY=MO
+    exceptions:
+      - date: 2026-12-14          # this Monday only: 21:00 instead of 22:00
+        start: 2026-12-14T21:00
+        end: 2026-12-14T22:00
+      - date: 2026-12-21
+        skip: true                # skipped
+```
+
+In Google Calendar each occurrence is its own event, kept up to date from 60 days back to 180 days ahead. Moving or deleting one there changes only that date in Acta.
+
 A dropped task gets the length of its estimate (a number property with unit `min`), or 1 hour. Tasks whose status is the last status option (e.g. Done) leave the "To schedule" list.
 
 For a vault created before the calendar existed, open Calendar and click **Turn on calendar**. This adds a Time blocks property to Tasks and a Color to Projects, and gives each project a different color.
@@ -134,7 +152,7 @@ claude mcp add --transport http acta http://localhost:4317/mcp
 
 The stdio bridge forwards everything to the running server, so only one process ever writes your files.
 
-**Tools:** `list_databases`, `create_database`, `update_database`, `add_property`, `update_property`, `remove_property`, `set_views`, `query_pages`, `get_page`, `create_page`, `update_page`, `delete_page`, `search_pages`, `recent_changes`, and for the calendar `get_calendar`, `get_backlog`, `schedule_task`, `move_time_block`, `remove_time_block`, `setup_calendar`, and `sync_google_calendar`.
+**Tools:** `list_databases`, `create_database`, `update_database`, `add_property`, `update_property`, `remove_property`, `set_views`, `query_pages`, `get_page`, `create_page`, `update_page`, `delete_page`, `search_pages`, `recent_changes`, and for the calendar `get_calendar`, `get_backlog`, `schedule_task`, `move_time_block`, `remove_time_block`, `set_block_repeat`, `setup_calendar`, and `sync_google_calendar`.
 
 **Safety:**
 - Deletes go to `.trash/`.

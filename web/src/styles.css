@@ -276,3 +276,8 @@ td.col-title:hover .open-hint { display: inline-block; }
 .gdot.off { background: var(--gray-strong); }
 .gdot.err { background: var(--red-strong); }
 .gerr { color: var(--danger); width: 100%; }
+
+.dialog-choices { display: flex; flex-direction: column; gap: 6px; }
+.dialog-choices .btn { text-align: left; }
+.repeat-row { display: flex; align-items: center; gap: 6px; }
+.ev-title .rep { opacity: 0.7; margin-right: 3px; }

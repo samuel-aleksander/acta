@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { describeRule } from "../../core/recurrence.ts";
 import { notifyError, promptDialog } from "./dialogs.tsx";
 import { createPortal } from "react-dom";
 import {
@@ -174,6 +175,7 @@ export function ValueView({ def, value, relations }: { def: PropertyDef; value: 
       const total = blocks.reduce((s, b) => s + (new Date(b.end).getTime() - new Date(b.start).getTime()) / 60_000, 0);
       return (
         <span className="small nowrap" title={blocks.map(formatBlock).join("\n")}>
+          {blocks.some((b) => b.repeat) ? "↻ " : ""}
           {formatMinutes(Math.round(total))} · {blocks.length} block{blocks.length === 1 ? "" : "s"}
           {next ? <span className="muted"> · next {formatDate(next.start.split("T")[0])}</span> : null}
         </span>
@@ -509,7 +511,9 @@ function BlocksEditor({ pageId, blocks }: { pageId: string; blocks: TimeBlock[] 
       {blocks.length === 0 && <div className="menu-empty">Not scheduled yet.</div>}
       {blocks.map((b) => (
         <div key={b.id} className="row small block-row">
-          <span className="spacer">{formatBlock(b)}</span>
+          <span className="spacer">
+            {b.repeat ? `↻ ${describeRule(b.repeat, b.start)}, ${b.start.slice(11)}–${b.end.slice(11)} (from ${formatDate(b.start.slice(0, 10))})` : formatBlock(b)}
+          </span>
           <button className="btn ghost small" onClick={() => run(() => api.removeBlock(pageId, b.id))} title="Remove from calendar">
             ×
           </button>

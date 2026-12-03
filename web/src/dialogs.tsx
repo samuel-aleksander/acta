@@ -5,7 +5,14 @@ import { createPortal } from "react-dom";
 // blocked in some embedded browsers (they silently answer "Cancel"), so Acta
 // never relies on them.
 
+export interface Choice {
+  value: string;
+  label: string;
+  danger?: boolean;
+}
+
 type Request =
+  | { kind: "choose"; message: string; title?: string; choices: Choice[]; resolve: (v: string | null) => void }
   | { kind: "confirm"; message: string; title?: string; confirmLabel?: string; danger?: boolean; resolve: (v: boolean) => void }
   | { kind: "prompt"; message: string; title?: string; confirmLabel?: string; defaultValue?: string; placeholder?: string; resolve: (v: string | null) => void };
 
@@ -29,6 +36,14 @@ export function promptDialog(
   return new Promise((resolve) => {
     if (!pushRequest) return resolve(null);
     pushRequest({ kind: "prompt", message, ...opts, resolve });
+  });
+}
+
+/** Ask the user to pick one of several actions; null if they cancel. */
+export function chooseDialog(message: string, choices: Choice[], opts: { title?: string } = {}): Promise<string | null> {
+  return new Promise((resolve) => {
+    if (!pushRequest) return resolve(null);
+    pushRequest({ kind: "choose", message, choices, ...opts, resolve });
   });
 }
 
@@ -80,7 +95,7 @@ function Dialog({ request, onDone }: { request: Request; onDone: (v: boolean | s
   const [text, setText] = useState(request.kind === "prompt" ? (request.defaultValue ?? "") : "");
   const okRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    if (request.kind === "confirm") okRef.current?.focus();
+    if (request.kind !== "prompt") okRef.current?.focus();
     const key = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         e.stopPropagation();
@@ -90,7 +105,7 @@ function Dialog({ request, onDone }: { request: Request; onDone: (v: boolean | s
     document.addEventListener("keydown", key, true);
     return () => document.removeEventListener("keydown", key, true);
   }, [request, onDone]);
-  const ok = () => onDone(request.kind === "confirm" ? true : text);
+  const ok = () => onDone(request.kind === "confirm" ? true : request.kind === "prompt" ? text : null);
   const cancel = () => onDone(request.kind === "confirm" ? false : null);
   return (
     <div className="acta-dialog" onMouseDown={(e) => e.target === e.currentTarget && cancel()}>
@@ -107,14 +122,27 @@ function Dialog({ request, onDone }: { request: Request; onDone: (v: boolean | s
             onKeyDown={(e) => e.key === "Enter" && ok()}
           />
         )}
-        <div className="dialog-actions">
-          <button className="btn ghost" onClick={cancel}>
-            Cancel
-          </button>
-          <button ref={okRef} className={`btn ${request.kind === "confirm" && request.danger ? "danger-solid" : "primary"}`} onClick={ok}>
-            {request.confirmLabel ?? "OK"}
-          </button>
-        </div>
+        {request.kind === "choose" ? (
+          <div className="dialog-choices">
+            {request.choices.map((c, i) => (
+              <button key={c.value} ref={i === 0 ? okRef : undefined} className={`btn ${c.danger ? "danger-solid" : i === 0 ? "primary" : ""}`} onClick={() => onDone(c.value)}>
+                {c.label}
+              </button>
+            ))}
+            <button className="btn ghost" onClick={cancel}>
+              Cancel
+            </button>
+          </div>
+        ) : (
+          <div className="dialog-actions">
+            <button className="btn ghost" onClick={cancel}>
+              Cancel
+            </button>
+            <button ref={okRef} className={`btn ${request.kind === "confirm" && request.danger ? "danger-solid" : "primary"}`} onClick={ok}>
+              {request.confirmLabel ?? "OK"}
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

@@ -50,11 +50,15 @@ export const api = {
   calendarEvents: (from: string, to: string, group?: string) =>
     call<CalendarEvent[]>("GET", `/calendar/events?from=${enc(from)}&to=${enc(to)}${group ? `&group=${enc(group)}` : ""}`),
   backlog: (group?: string) => call<BacklogItem[]>("GET", `/calendar/backlog${group ? `?group=${enc(group)}` : ""}`),
-  scheduleBlock: (pageId: string, time: { start: string; end: string }) =>
+  scheduleBlock: (pageId: string, time: { start: string; end: string; repeat?: string }) =>
     call<{ block: TimeBlock }>("POST", `/pages/${enc(pageId)}/blocks`, time),
-  moveBlock: (pageId: string, blockId: string, time: { start: string; end: string }) =>
-    call<{ block: TimeBlock }>("PATCH", `/pages/${enc(pageId)}/blocks/${enc(blockId)}`, time),
-  removeBlock: (pageId: string, blockId: string) => call<unknown>("DELETE", `/pages/${enc(pageId)}/blocks/${enc(blockId)}`),
+  /** For a repeating block pass the occurrence date and whether to change "this" one or "all". */
+  moveBlock: (pageId: string, blockId: string, time: { start: string; end: string; occurrence?: string; scope?: "this" | "all" }) =>
+    call<unknown>("PATCH", `/pages/${enc(pageId)}/blocks/${enc(blockId)}`, time),
+  removeBlock: (pageId: string, blockId: string, occurrence?: string, scope?: "this" | "following" | "all") =>
+    call<unknown>("DELETE", `/pages/${enc(pageId)}/blocks/${enc(blockId)}${occurrence ? `?occurrence=${enc(occurrence)}&scope=${scope ?? "all"}` : ""}`),
+  setRepeat: (pageId: string, blockId: string, repeat: string | null) =>
+    call<unknown>("PUT", `/pages/${enc(pageId)}/blocks/${enc(blockId)}/repeat`, { repeat }),
   googleStatus: () => call<GoogleStatus>("GET", "/google/status"),
   googleConnect: (returnTo: string) => call<{ url: string }>("POST", "/google/connect", { returnTo }),
   googleSync: () => call<GoogleStatus>("POST", "/google/sync"),

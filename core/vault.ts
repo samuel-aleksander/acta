@@ -16,6 +16,7 @@ import {
   toYaml,
 } from "./markdown.ts";
 import { applyQuery } from "./query.ts";
+import { describeRule, expand, formatRule, fromDate, isOccurrence, parseRule, presetRule, toDate } from "./recurrence.ts";
 import {
   ActaError,
   isColor,
@@ -990,12 +991,22 @@ export class Vault extends EventEmitter {
       if (!key) continue;
       for (const p of this.pages.values()) {
         if (p.database !== db.id) continue;
-        const blocks = this.blocksOf(p, key).filter((b) => b.end > range.from && b.start < range.to);
-        if (!blocks.length) continue;
+        const occurrences = this.blocksOf(p, key).flatMap((b) => occurrencesOf(b, range.from, range.to).map((o) => ({ b, o })));
+        if (!occurrences.length) continue;
         const where = this.colorOf(p);
         if (!this.inGroup(p, where, range.group)) continue;
         const done = this.isDone(p);
-        for (const block of blocks) out.push({ pageId: p.id, database: p.database, title: p.title, block, ...where, done });
+        for (const { b, o } of occurrences) {
+          out.push({
+            pageId: p.id,
+            database: p.database,
+            title: p.title,
+            block: { ...b, start: o.start, end: o.end },
+            ...(b.repeat ? { occurrence: o.date, changed: o.changed || undefined } : {}),
+            ...where,
+            done,
+          });
+        }
       }
     }
     return out.sort((a, b) => a.block.start.localeCompare(b.block.start));
@@ -1015,9 +1026,11 @@ export class Vault extends EventEmitter {
         if (p.database !== db.id || (!opts.includeDone && this.isDone(p))) continue;
         const where = this.colorOf(p);
         if (!this.inGroup(p, where, opts.group)) continue;
+        // Repeating blocks count over the next 30 days.
+        const horizon = fromDate(new Date(Date.now() + 30 * 86_400_000));
         const scheduledMinutes = this.blocksOf(p, key)
-          .filter((b) => b.end > nowStamp)
-          .reduce((sum, b) => sum + minutesBetween(b.start > nowStamp ? b.start : nowStamp, b.end), 0);
+          .flatMap((b) => occurrencesOf(b, nowStamp, b.repeat ? horizon : "9999"))
+          .reduce((sum, o) => sum + minutesBetween(o.start > nowStamp ? o.start : nowStamp, o.end), 0);
         const due = dueKey && typeof p.data[dueKey] === "string" ? (p.data[dueKey] as string) : undefined;
         const est = estKey && typeof p.data[estKey] === "number" ? (p.data[estKey] as number) : undefined;
         out.push({ ...this.ref(p), ...where, due, estimateMinutes: est, scheduledMinutes });
@@ -1041,41 +1054,147 @@ export class Vault extends EventEmitter {
     await this.writePage(p);
   }
 
-  scheduleBlock(pageId: string, time: { start: string; end: string }, actor: Actor): Promise<{ page: PageSummary; block: TimeBlock }> {
-    return this.run(actor, async () => {
-      const p = this.requirePage(pageId);
-      const { key } = this.requireBlocks(p);
-      const [block] = normalizeBlocks(key, [time]);
-      await this.writeBlocks(p, key, normalizeBlocks(key, [...this.blocksOf(p, key), block]));
-      this.changed({ kind: "page", database: p.database, page: p.id, actor }, `Scheduled "${p.title}" ${describeRange(block)}`);
-      return { page: this.summarize(p), block };
-    });
-  }
-
-  moveBlock(pageId: string, blockId: string, time: { start: string; end: string }, actor: Actor): Promise<{ page: PageSummary; block: TimeBlock }> {
+  /** Read-modify-write a page's blocks under the vault lock. */
+  private editBlocks<T>(
+    pageId: string,
+    blockId: string | null,
+    actor: Actor,
+    edit: (blocks: TimeBlock[], block: TimeBlock | undefined, p: PageRecord) => { blocks: TimeBlock[]; message: string; result?: T },
+  ): Promise<{ page: PageSummary; result?: T }> {
     return this.run(actor, async () => {
       const p = this.requirePage(pageId);
       const { key } = this.requireBlocks(p);
       const blocks = this.blocksOf(p, key);
-      if (!blocks.some((b) => b.id === blockId)) throw new ActaError(`Time block "${blockId}" not found on "${p.title}".`, 404);
-      const [block] = normalizeBlocks(key, [{ id: blockId, ...time }]);
-      await this.writeBlocks(p, key, normalizeBlocks(key, blocks.map((b) => (b.id === blockId ? block : b))));
-      this.changed({ kind: "page", database: p.database, page: p.id, actor }, `Rescheduled "${p.title}" ${describeRange(block)}`);
-      return { page: this.summarize(p), block };
+      const block = blockId ? blocks.find((b) => b.id === blockId) : undefined;
+      if (blockId && !block) throw new ActaError(`Time block "${blockId}" not found on "${p.title}".`, 404);
+      const { blocks: next, message, result } = edit(blocks, block, p);
+      await this.writeBlocks(p, key, normalizeBlocks(key, next));
+      this.changed({ kind: "page", database: p.database, page: p.id, actor }, message);
+      return { page: this.summarize(p), result };
     });
   }
 
-  removeBlock(pageId: string, blockId: string, actor: Actor): Promise<{ page: PageSummary }> {
-    return this.run(actor, async () => {
-      const p = this.requirePage(pageId);
-      const { key } = this.requireBlocks(p);
-      const blocks = this.blocksOf(p, key);
-      const gone = blocks.find((b) => b.id === blockId);
-      if (!gone) throw new ActaError(`Time block "${blockId}" not found on "${p.title}".`, 404);
-      await this.writeBlocks(p, key, blocks.filter((b) => b.id !== blockId));
-      this.changed({ kind: "page", database: p.database, page: p.id, actor }, `Unscheduled "${p.title}" ${describeRange(gone)}`);
-      return { page: this.summarize(p) };
+  /** Add a block; `repeat` (rule or preset like "weekly") makes it repeat. */
+  async scheduleBlock(
+    pageId: string,
+    time: { start: string; end: string; repeat?: string },
+    actor: Actor,
+  ): Promise<{ page: PageSummary; block: TimeBlock }> {
+    const p = this.requirePage(pageId);
+    const { key } = this.requireBlocks(p);
+    const [block] = normalizeBlocks(key, [time]);
+    const r = await this.editBlocks(pageId, null, actor, (blocks) => ({
+      blocks: [...blocks, block],
+      message: `Scheduled "${p.title}" ${describeRange(block)}${block.repeat ? ` (${describeRule(block.repeat, block.start)})` : ""}`,
+    }));
+    return { page: r.page, block };
+  }
+
+  /** Move a block. For a repeating block this moves the whole series (its first occurrence). */
+  async moveBlock(pageId: string, blockId: string, time: { start: string; end: string }, actor: Actor): Promise<{ page: PageSummary; block: TimeBlock }> {
+    const r = await this.editBlocks<TimeBlock>(pageId, blockId, actor, (blocks, b, p) => {
+      const moved = { ...b!, start: time.start, end: time.end };
+      return {
+        blocks: blocks.map((x) => (x.id === blockId ? moved : x)),
+        message: b!.repeat ? `Rescheduled all "${p.title}" (${describeRule(b!.repeat, time.start)}, ${describeRange(moved)})` : `Rescheduled "${p.title}" ${describeRange(moved)}`,
+        result: moved,
+      };
     });
+    return { page: r.page, block: r.result! };
+  }
+
+  /** Change one occurrence of a repeating block (e.g. this Monday at 9pm instead of 10pm). */
+  async moveOccurrence(pageId: string, blockId: string, date: string, time: { start: string; end: string }, actor: Actor): Promise<{ page: PageSummary }> {
+    return this.editBlocks(pageId, blockId, actor, (blocks, b, p) => {
+      if (!b!.repeat) throw new ActaError("This block doesn't repeat; move the block itself.");
+      if (!isOccurrence(b!, date)) throw new ActaError(`"${p.title}" doesn't repeat on ${date}.`);
+      const exceptions = (b!.exceptions ?? []).filter((e) => e.date !== date);
+      exceptions.push({ date, start: time.start, end: time.end });
+      return {
+        blocks: blocks.map((x) => (x.id === blockId ? { ...x, exceptions } : x)),
+        message: `Rescheduled "${p.title}" on ${date} only, to ${describeRange({ id: "", ...time })}`,
+      };
+    });
+  }
+
+  /** Move a whole series by dragging one occurrence: the same shift applies to all. */
+  async shiftSeries(pageId: string, blockId: string, date: string, time: { start: string; end: string }, actor: Actor): Promise<{ page: PageSummary }> {
+    const p = this.requirePage(pageId);
+    const { key } = this.requireBlocks(p);
+    const b = this.blocksOf(p, key).find((x) => x.id === blockId);
+    if (!b?.repeat) throw new ActaError("This block doesn't repeat.");
+    // Where did this occurrence originally start (ignoring its own exception)?
+    const original = occurrencesOf({ ...b, exceptions: undefined }, `${date}T00:00`, `${date}T23:59`)[0];
+    if (!original) throw new ActaError(`"${p.title}" doesn't repeat on ${date}.`);
+    const shift = toDate(time.start).getTime() - toDate(original.start).getTime();
+    const length = toDate(time.end).getTime() - toDate(time.start).getTime();
+    const start = fromDate(new Date(toDate(b.start).getTime() + shift));
+    const end = fromDate(new Date(toDate(start).getTime() + length));
+    return this.editBlocks(pageId, blockId, actor, (blocks, x, page) => {
+      // Moving to another weekday changes which days repeat: keep the rule's days in step.
+      let repeat = x!.repeat!;
+      const dayShift = Math.round(shift / 86_400_000);
+      if (dayShift % 7 !== 0 && /BYDAY=/.test(repeat)) {
+        const rule = parseRule(repeat);
+        rule.byDay = rule.byDay?.map((d) => (((d + dayShift) % 7) + 7) % 7).sort();
+        repeat = formatRule(rule);
+      }
+      const moved = { ...x!, start, end, repeat, exceptions: x!.exceptions?.filter((e) => e.date !== date) };
+      return {
+        blocks: blocks.map((y) => (y.id === blockId ? moved : y)),
+        message: `Rescheduled all "${page.title}" (${describeRule(repeat, start)}, ${describeRange({ id: "", start, end })})`,
+      };
+    });
+  }
+
+  /** Skip one occurrence of a repeating block. */
+  async skipOccurrence(pageId: string, blockId: string, date: string, actor: Actor): Promise<{ page: PageSummary }> {
+    return this.editBlocks(pageId, blockId, actor, (blocks, b, p) => {
+      if (!b!.repeat) throw new ActaError("This block doesn't repeat; remove the block itself.");
+      const exceptions = (b!.exceptions ?? []).filter((e) => e.date !== date);
+      exceptions.push({ date, skip: true });
+      return { blocks: blocks.map((x) => (x.id === blockId ? { ...x, exceptions } : x)), message: `Skipped "${p.title}" on ${date}` };
+    });
+  }
+
+  /** Stop a repeating block from `date` on (that occurrence and all later ones go). */
+  async endSeries(pageId: string, blockId: string, date: string, actor: Actor): Promise<{ page: PageSummary }> {
+    return this.editBlocks(pageId, blockId, actor, (blocks, b, p) => {
+      if (!b!.repeat) throw new ActaError("This block doesn't repeat.");
+      if (date <= b!.start.slice(0, 10)) {
+        return { blocks: blocks.filter((x) => x.id !== blockId), message: `Unscheduled all "${p.title}"` };
+      }
+      const rule = parseRule(b!.repeat);
+      rule.until = fromDate(new Date(toDate(`${date}T00:00`).getTime() - 86_400_000)).slice(0, 10);
+      delete rule.count;
+      return {
+        blocks: blocks.map((x) => (x.id === blockId ? { ...x, repeat: formatRule(rule) } : x)),
+        message: `Stopped "${p.title}" repeating from ${date}`,
+      };
+    });
+  }
+
+  /** Make a block repeat, change how, or stop it repeating (null). */
+  async setRepeat(pageId: string, blockId: string, repeat: string | null, actor: Actor): Promise<{ page: PageSummary }> {
+    return this.editBlocks(pageId, blockId, actor, (blocks, b, p) => {
+      const next: TimeBlock = { ...b! };
+      if (repeat) next.repeat = repeat;
+      else {
+        delete next.repeat;
+        delete next.exceptions;
+      }
+      return {
+        blocks: blocks.map((x) => (x.id === blockId ? next : x)),
+        message: repeat ? `Set "${p.title}" to repeat (${describeRule(presetRule(repeat, next.start) ?? repeat, next.start)})` : `Stopped "${p.title}" repeating`,
+      };
+    });
+  }
+
+  async removeBlock(pageId: string, blockId: string, actor: Actor): Promise<{ page: PageSummary }> {
+    return this.editBlocks(pageId, blockId, actor, (blocks, b, p) => ({
+      blocks: blocks.filter((x) => x.id !== blockId),
+      message: b!.repeat ? `Unscheduled all "${p.title}" (${describeRule(b!.repeat, b!.start)})` : `Unscheduled "${p.title}" ${describeRange(b!)}`,
+    }));
   }
 
   /**
@@ -1109,6 +1228,16 @@ export class Vault extends EventEmitter {
 
   history(limit?: number) {
     return this.git.log(limit);
+  }
+}
+
+/** Occurrences of a block in [from, to); repeating blocks never look more than ~400 days ahead. */
+function occurrencesOf(b: TimeBlock, from: string, to: string) {
+  const cap = fromDate(new Date(Date.now() + 400 * 86_400_000));
+  try {
+    return expand(b, from, b.repeat && to > cap ? cap : to);
+  } catch {
+    return []; // a hand-edited rule Acta doesn't understand: show nothing rather than fail
   }
 }
 

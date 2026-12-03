@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { confirmDialog, notifyError } from "./dialogs.tsx";
+import { describeRule } from "../../core/recurrence.ts";
+import { chooseDialog, confirmDialog, notifyError } from "./dialogs.tsx";
 import FullCalendar from "@fullcalendar/react";
 import timeGridPlugin from "@fullcalendar/timegrid";
 import dayGridPlugin from "@fullcalendar/daygrid";
@@ -77,7 +78,7 @@ export function CalendarView({ databases }: { databases: DatabaseInfo[] }) {
   const fcEvents: EventInput[] = useMemo(
     () =>
       (events ?? []).map((e) => ({
-        id: `${e.pageId}:${e.block.id}`,
+        id: `${e.pageId}:${e.block.id}:${e.occurrence ?? ""}`,
         title: e.title,
         start: e.block.start,
         end: e.block.end,
@@ -103,12 +104,21 @@ export function CalendarView({ databases }: { databases: DatabaseInfo[] }) {
     info.event.remove(); // the real event comes back from the server
     void attempt(() => api.scheduleBlock(pageId, { start: localTime(start), end: localTime(end) })).then(bump);
   };
-  const onMove = (info: EventDropArg | EventResizeDoneArg) => {
+  const onMove = async (info: EventDropArg | EventResizeDoneArg) => {
     const e = info.event.extendedProps.event as CalendarEvent;
-    void attempt(
-      () => api.moveBlock(e.pageId, e.block.id, { start: localTime(info.event.start!), end: localTime(info.event.end!) }),
-      info.revert,
-    ).then(bump);
+    const time = { start: localTime(info.event.start!), end: localTime(info.event.end!) };
+    let scope: "this" | "all" | undefined;
+    if (e.occurrence) {
+      // A repeating block: just this date, or the whole series?
+      const choice = await chooseDialog(`“${e.title}” repeats (${describeRule(e.block.repeat!, e.block.start).toLowerCase()}). Change:`, [
+        { value: "this", label: "Only this event" },
+        { value: "all", label: "All events" },
+      ]);
+      if (!choice) return info.revert();
+      scope = choice as "this" | "all";
+    }
+    await attempt(() => api.moveBlock(e.pageId, e.block.id, { ...time, occurrence: e.occurrence, scope }), info.revert);
+    bump();
   };
   const onSelect = (info: DateSelectArg) => {
     const js = info.jsEvent as MouseEvent | null;
@@ -209,8 +219,19 @@ export function CalendarView({ databases }: { databases: DatabaseInfo[] }) {
             <div className="event-detail-title">
               <span className={`swatch s-${detail.event.color}`} /> {detail.event.title}
             </div>
-            <div className="small muted">{formatBlock(detail.event.block)}</div>
+            <div className="small muted">
+              {formatBlock(detail.event.block)}
+              {detail.event.changed ? " · moved on its own" : ""}
+            </div>
             {where(detail.event) && <div className="small">{where(detail.event)}</div>}
+            <RepeatPicker
+              event={detail.event}
+              onChange={async (repeat) => {
+                await attempt(() => api.setRepeat(detail.event.pageId, detail.event.block.id, repeat));
+                setDetail(null);
+                bump();
+              }}
+            />
             <div className="row">
               <button className="btn small" onClick={() => goPage(detail.event.pageId)}>
                 Open task
@@ -218,7 +239,18 @@ export function CalendarView({ databases }: { databases: DatabaseInfo[] }) {
               <button
                 className="btn ghost small danger"
                 onClick={async () => {
-                  await attempt(() => api.removeBlock(detail.event.pageId, detail.event.block.id));
+                  const e = detail.event;
+                  let scope: "this" | "following" | "all" = "all";
+                  if (e.occurrence) {
+                    const choice = await chooseDialog(`Remove “${e.title}” from the calendar:`, [
+                      { value: "this", label: "Only this event" },
+                      { value: "following", label: "This and following events" },
+                      { value: "all", label: "All events", danger: true },
+                    ]);
+                    if (!choice) return;
+                    scope = choice as typeof scope;
+                  }
+                  await attempt(() => api.removeBlock(e.pageId, e.block.id, e.occurrence, scope));
                   setDetail(null);
                   bump();
                 }}
@@ -242,7 +274,10 @@ function EventChip({ arg }: { arg: EventContentArg }) {
   const e = arg.event.extendedProps.event as CalendarEvent | undefined;
   return (
     <div className="ev">
-      <div className="ev-title">{arg.event.title}</div>
+      <div className="ev-title">
+        {e?.occurrence && <span className="rep">↻</span>}
+        {arg.event.title}
+      </div>
       <div className="ev-meta">
         {arg.timeText}
         {e && where(e) ? ` · ${where(e)}` : ""}
@@ -432,5 +467,46 @@ function GoogleBar() {
       </button>
       {status.lastError && <div className="small gerr">{status.lastError}</div>}
     </div>
+  );
+}
+
+const WEEKDAY_CODES = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"];
+const WEEKDAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+/** Repeat options for a block, based on its first occurrence's day. */
+function repeatOptions(start: string): { value: string; label: string }[] {
+  const d = new Date(`${start}:00`);
+  const wd = d.getDay();
+  return [
+    { value: "", label: "Does not repeat" },
+    { value: "FREQ=DAILY", label: "Every day" },
+    { value: "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR", label: "Every weekday (Mon–Fri)" },
+    { value: `FREQ=WEEKLY;BYDAY=${WEEKDAY_CODES[wd]}`, label: `Weekly on ${WEEKDAY_NAMES[wd]}` },
+    { value: `FREQ=WEEKLY;INTERVAL=2;BYDAY=${WEEKDAY_CODES[wd]}`, label: `Every 2 weeks on ${WEEKDAY_NAMES[wd]}` },
+    { value: "FREQ=MONTHLY", label: `Monthly on day ${d.getDate()}` },
+  ];
+}
+
+function RepeatPicker({ event, onChange }: { event: CalendarEvent; onChange: (repeat: string | null) => void }) {
+  // The series' own first occurrence decides which weekday "weekly" means.
+  const current = event.block.repeat ?? "";
+  const options = repeatOptions(event.occurrence ? event.block.start : event.block.start);
+  const known = options.some((o) => o.value === current.replace(/;UNTIL=\d+|;COUNT=\d+/g, ""));
+  return (
+    <label className="repeat-row small">
+      ↻
+      <select
+        className="input"
+        value={known ? current.replace(/;UNTIL=\d+|;COUNT=\d+/g, "") : current}
+        onChange={(e) => onChange(e.target.value || null)}
+      >
+        {!known && current && <option value={current}>{describeRule(current, event.block.start)}</option>}
+        {options.map((o) => (
+          <option key={o.value} value={o.value}>
+            {o.label}
+          </option>
+        ))}
+      </select>
+    </label>
   );
 }

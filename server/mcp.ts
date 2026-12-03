@@ -4,6 +4,7 @@ import { ActaError } from "../core/schema.ts";
 import { COLORS, PROPERTY_TYPES, type Page, type PageSummary, type PropertyDef, type ViewDef } from "../core/types.ts";
 import type { Vault } from "../core/vault.ts";
 import type { GoogleSync } from "./google/sync.ts";
+import { describeRule } from "../core/recurrence.ts";
 
 const INSTRUCTIONS = `Acta is the user's personal workspace (a Notion-like app on markdown files).
 - Databases (e.g. "projects", "tasks") hold pages. Each page has typed properties and a markdown body.
@@ -17,6 +18,8 @@ const INSTRUCTIONS = `Acta is the user's personal workspace (a Notion-like app o
   middle layer, e.g. Projects → Applications (companies) → Tasks. To add a layer, create a database with a
   relation "parent" to the layer above, and set tasks' Parent to its pages. Colors and project filters follow
   the chain up to the first page with a color (the project).
+- Repeating blocks: schedule_task with repeat ("weekly", RRULE…). Each occurrence has a date; move or remove
+  one date with occurrence + scope "this", or all of them with scope "all".
 - Calendar: tasks are scheduled as time blocks (local times "YYYY-MM-DDTHH:mm") stored on the task.
   Events take the color of the task's project. Use get_calendar before scheduling to avoid overlaps.
 - Deleting a page moves it to the vault's trash. Every change is committed to git as "Claude".
@@ -392,6 +395,7 @@ export function createMcpServer(vault: Vault, google?: GoogleSync): McpServer {
         task: e.title,
         pageId: e.pageId,
         blockId: e.block.id,
+        ...(e.occurrence ? { occurrence: e.occurrence, repeats: describeRule(e.block.repeat!, e.block.start), movedOnItsOwn: e.changed ?? false } : {}),
         start: e.block.start,
         end: e.block.end,
         project: e.group?.title,
@@ -426,21 +430,32 @@ export function createMcpServer(vault: Vault, google?: GoogleSync): McpServer {
     "schedule_task",
     {
       title: "Schedule task",
-      description: "Put a task on the calendar as a time block. Give end, or duration_minutes (defaults to the task's estimate, else 60).",
+      description:
+        "Put a task on the calendar as a time block. Give end, or duration_minutes (defaults to the task's estimate, else 60). Optional repeat makes it recurring.",
       inputSchema: {
         page: pageRef,
         database: z.string().optional(),
         start: when,
         end: when.optional(),
         duration_minutes: z.number().int().positive().max(24 * 60).optional(),
+        repeat: z
+          .string()
+          .optional()
+          .describe('"daily", "weekdays", "weekly", "biweekly", "monthly", or an RRULE like "FREQ=WEEKLY;BYDAY=MO,WE;UNTIL=20270301"'),
       },
     },
-    tool(async (a: { page: string; database?: string; start: string; end?: string; duration_minutes?: number }) => {
+    tool(async (a: { page: string; database?: string; start: string; end?: string; duration_minutes?: number; repeat?: string }) => {
       const page = vault.resolvePage(a.page, a.database);
       const estimate = vault.backlog({ includeDone: true }).find((b) => b.id === page.id)?.estimateMinutes;
       const end = a.end ?? addMinutes(a.start, a.duration_minutes ?? estimate ?? 60);
-      const r = await vault.scheduleBlock(page.id, { start: a.start, end }, "claude");
-      return { scheduled: page.title, blockId: r.block.id, start: r.block.start, end: r.block.end };
+      const r = await vault.scheduleBlock(page.id, { start: a.start, end, repeat: a.repeat }, "claude");
+      return {
+        scheduled: page.title,
+        blockId: r.block.id,
+        start: r.block.start,
+        end: r.block.end,
+        ...(r.block.repeat ? { repeats: describeRule(r.block.repeat, r.block.start) } : {}),
+      };
     }),
   );
 
@@ -448,16 +463,30 @@ export function createMcpServer(vault: Vault, google?: GoogleSync): McpServer {
     "move_time_block",
     {
       title: "Move time block",
-      description: "Move or resize a time block (keeps its length if only start is given).",
-      inputSchema: { page: pageRef, database: z.string().optional(), block_id: z.string(), start: when, end: when.optional() },
+      description:
+        "Move or resize a time block (keeps its length if only start is given). For a repeating block, give occurrence (its date) and scope: 'this' changes only that date, 'all' moves every occurrence the same way.",
+      inputSchema: {
+        page: pageRef,
+        database: z.string().optional(),
+        block_id: z.string(),
+        start: when,
+        end: when.optional(),
+        occurrence: z.string().optional().describe('Repeating blocks: the date of the occurrence to move, "YYYY-MM-DD"'),
+        scope: z.enum(["this", "all"]).optional().describe("Repeating blocks: default 'this'"),
+      },
     },
-    tool(async (a: { page: string; database?: string; block_id: string; start: string; end?: string }) => {
+    tool(async (a: { page: string; database?: string; block_id: string; start: string; end?: string; occurrence?: string; scope?: "this" | "all" }) => {
       const page = vault.resolvePage(a.page, a.database);
-      const current = vault.calendarEvents({ from: "0000", to: "9999" }).find((e) => e.pageId === page.id && e.block.id === a.block_id);
-      if (!current) throw new ActaError(`Time block "${a.block_id}" not found on "${page.title}".`);
+      const current = vault
+        .calendarEvents({ from: "0000", to: "9999" })
+        .find((e) => e.pageId === page.id && e.block.id === a.block_id && (!a.occurrence || e.occurrence === a.occurrence));
+      if (!current) throw new ActaError(`Time block "${a.block_id}"${a.occurrence ? ` on ${a.occurrence}` : ""} not found on "${page.title}".`);
       const length = (new Date(current.block.end).getTime() - new Date(current.block.start).getTime()) / 60_000;
-      const r = await vault.moveBlock(page.id, a.block_id, { start: a.start, end: a.end ?? addMinutes(a.start, length) }, "claude");
-      return { moved: page.title, start: r.block.start, end: r.block.end };
+      const time = { start: a.start, end: a.end ?? addMinutes(a.start, length) };
+      if (current.occurrence && a.scope === "all") await vault.shiftSeries(page.id, a.block_id, current.occurrence, time, "claude");
+      else if (current.occurrence) await vault.moveOccurrence(page.id, a.block_id, current.occurrence, time, "claude");
+      else await vault.moveBlock(page.id, a.block_id, time, "claude");
+      return { moved: page.title, ...time, ...(current.occurrence ? { occurrence: current.occurrence, scope: a.scope ?? "this" } : {}) };
     }),
   );
 
@@ -465,13 +494,37 @@ export function createMcpServer(vault: Vault, google?: GoogleSync): McpServer {
     "remove_time_block",
     {
       title: "Remove time block",
-      description: "Take a time block off the calendar (the task itself stays).",
-      inputSchema: { page: pageRef, database: z.string().optional(), block_id: z.string() },
+      description:
+        "Take a time block off the calendar (the task itself stays). For a repeating block, give occurrence and scope: 'this' (that date), 'following' (that date and later) or 'all'.",
+      inputSchema: {
+        page: pageRef,
+        database: z.string().optional(),
+        block_id: z.string(),
+        occurrence: z.string().optional(),
+        scope: z.enum(["this", "following", "all"]).optional(),
+      },
     },
-    tool(async (a: { page: string; database?: string; block_id: string }) => {
+    tool(async (a: { page: string; database?: string; block_id: string; occurrence?: string; scope?: "this" | "following" | "all" }) => {
       const page = vault.resolvePage(a.page, a.database);
-      await vault.removeBlock(page.id, a.block_id, "claude");
-      return { removed: a.block_id, from: page.title };
+      if (a.occurrence && (a.scope ?? "this") === "this") await vault.skipOccurrence(page.id, a.block_id, a.occurrence, "claude");
+      else if (a.occurrence && a.scope === "following") await vault.endSeries(page.id, a.block_id, a.occurrence, "claude");
+      else await vault.removeBlock(page.id, a.block_id, "claude");
+      return { removed: a.block_id, from: page.title, ...(a.occurrence ? { occurrence: a.occurrence, scope: a.scope ?? "this" } : {}) };
+    }),
+  );
+
+  server.registerTool(
+    "set_block_repeat",
+    {
+      title: "Set block repeat",
+      description: 'Make a time block repeat, change how it repeats, or stop it ("" or "none").',
+      inputSchema: { page: pageRef, database: z.string().optional(), block_id: z.string(), repeat: z.string() },
+    },
+    tool(async (a: { page: string; database?: string; block_id: string; repeat: string }) => {
+      const page = vault.resolvePage(a.page, a.database);
+      const off = !a.repeat || a.repeat.toLowerCase() === "none";
+      await vault.setRepeat(page.id, a.block_id, off ? null : a.repeat, "claude");
+      return { page: page.title, block_id: a.block_id, repeat: off ? "none" : a.repeat };
     }),
   );
 
