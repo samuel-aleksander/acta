@@ -203,4 +203,42 @@ describe("google sync", () => {
   it("uses Google-safe event ids", () => {
     assert.match(eventIdFor("mx6nz3vp-f0ymn4"), /^[a-v0-9]{5,1024}$/);
   });
+  it("mirrors each occurrence of a repeating block, and takes one-off changes from Google", async () => {
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const d = new Date(Date.now() + 2 * 86_400_000);
+    const day = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    const task = vault.resolvePage("Write landing page copy", "tasks");
+    const { block } = await vault.scheduleBlock(task.id, { start: `${day}T22:00`, end: `${day}T23:00`, repeat: "weekly" }, "user");
+    await sync.syncNow();
+    const mine = () => [...google.events.values()].flatMap((m) => [...m.values()]).filter((e) => e.extendedProperties?.private?.actaBlock === block.id && e.status !== "cancelled");
+    const count = mine().length;
+    assert.ok(count >= 25 && count <= 27, `about 26 weeks ahead, got ${count}`);
+
+    // Move just the second occurrence one hour earlier, in Google.
+    const second = mine().sort((a, b) => a.start!.dateTime!.localeCompare(b.start!.dateTime!))[1];
+    const calId = [...google.events].find(([, m]) => m.has(second.id))![0];
+    const date = second.extendedProperties!.private!.actaOccurrence;
+    google.editInGoogle(calId, second.id, { start: { dateTime: `${date}T21:00:00` }, end: { dateTime: `${date}T22:00:00` } });
+    await sync.syncNow();
+    const ev = vault.calendarEvents({ from: "0000", to: "9999" }).filter((e) => e.block.id === block.id);
+    assert.equal(ev.find((e) => e.occurrence === date)!.block.start, `${date}T21:00`);
+    assert.ok(ev.filter((e) => e.occurrence !== date).every((e) => e.block.start.endsWith("T22:00")));
+
+    // Delete the third one in Google: that date is skipped in Acta.
+    const third = mine().sort((a, b) => a.start!.dateTime!.localeCompare(b.start!.dateTime!))[2];
+    const thirdDate = third.extendedProperties!.private!.actaOccurrence;
+    google.editInGoogle(calId, third.id, { status: "cancelled" });
+    await sync.syncNow();
+    assert.ok(!vault.calendarEvents({ from: "0000", to: "9999" }).some((e) => e.block.id === block.id && e.occurrence === thirdDate));
+
+    // Nothing echoes back.
+    google.calls = [];
+    await sync.syncNow();
+    assert.deepEqual(google.calls, []);
+
+    // Stop repeating in Acta: the future occurrences disappear from Google.
+    await vault.setRepeat(task.id, block.id, null, "user");
+    await sync.syncNow();
+    assert.equal(mine().length, 1);
+  });
 });

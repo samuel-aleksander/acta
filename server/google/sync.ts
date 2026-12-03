@@ -52,9 +52,12 @@ export interface SyncStatus {
 }
 
 interface Desired {
-  blockId: string;
-  pageId: string;
+  /** Block id, or "blockId@YYYY-MM-DD" for one occurrence of a repeating block. */
   key: string;
+  blockId: string;
+  occurrence?: string;
+  pageId: string;
+  group: string;
   calendarSummary: string;
   color: Color;
   event: GEvent;
@@ -62,6 +65,9 @@ interface Desired {
 }
 
 const NO_GROUP = "_none";
+/** Occurrences of repeating blocks are mirrored from 60 days back to 180 days ahead. */
+const PAST_DAYS = 60;
+const AHEAD_DAYS = 180;
 const MARKER = "acta-group:";
 
 /** Google event ids allow a–v and 0–9: hex-encode the block id. */
@@ -198,31 +204,45 @@ export class GoogleSync {
 
   // ---------------------------------------------------------------- desired state
 
+  private window() {
+    const day = 86_400_000;
+    return { from: toLocal(new Date(Date.now() - PAST_DAYS * day).toISOString()), to: toLocal(new Date(Date.now() + AHEAD_DAYS * day).toISOString()) };
+  }
+
   private desired(): Map<string, Desired> {
     const out = new Map<string, Desired>();
-    for (const e of this.vault.calendarEvents({ from: "0000", to: "9999" })) out.set(e.block.id, this.describe(e));
+    const w = this.window();
+    for (const e of this.vault.calendarEvents({ from: "0000", to: "9999" })) {
+      // Repeating blocks: only occurrences inside the sync window.
+      if (e.occurrence && (e.block.end < w.from || e.block.start > w.to)) continue;
+      const d = this.describe(e);
+      out.set(d.key, d);
+    }
     return out;
   }
 
   private describe(e: CalendarEvent): Desired {
-    const key = e.group?.id ?? NO_GROUP;
+    const group = e.group?.id ?? NO_GROUP;
+    const key = e.occurrence ? `${e.block.id}@${e.occurrence}` : e.block.id;
     const where = [...[...e.path].reverse().map((p) => p.title), e.group?.title].filter(Boolean).join(" · ");
     const link = this.opts.appUrl ? `\n\nOpen in Acta: ${this.opts.appUrl}/#/page/${encodeURIComponent(e.pageId)}` : "";
     const event: GEvent = {
-      id: eventIdFor(e.block.id),
+      id: eventIdFor(key),
       summary: e.done ? `✓ ${e.title}` : e.title,
       description: `${where ? `${where}\n` : ""}Scheduled in Acta. Moving or deleting this event updates the task.${link}`,
       start: { dateTime: `${e.block.start}:00`, timeZone: this.timeZone },
       end: { dateTime: `${e.block.end}:00`, timeZone: this.timeZone },
-      extendedProperties: { private: { actaPage: e.pageId, actaBlock: e.block.id } },
+      extendedProperties: { private: { actaPage: e.pageId, actaBlock: e.block.id, ...(e.occurrence ? { actaOccurrence: e.occurrence } : {}) } },
     };
     const hash = createHash("sha1")
-      .update(JSON.stringify([key, event.summary, event.description, event.start, event.end]))
+      .update(JSON.stringify([group, event.summary, event.description, event.start, event.end]))
       .digest("hex");
     return {
-      blockId: e.block.id,
-      pageId: e.pageId,
       key,
+      blockId: e.block.id,
+      occurrence: e.occurrence,
+      pageId: e.pageId,
+      group,
       calendarSummary: e.group ? `Acta · ${e.group.title}` : "Acta",
       color: e.group ? e.color : "gray",
       event,
@@ -266,8 +286,8 @@ export class GoogleSync {
   private async push(): Promise<void> {
     const desired = this.desired();
     for (const d of desired.values()) {
-      const prev = this.state.pushed[d.blockId];
-      let calendarId = await this.ensureCalendar(d.key, d.calendarSummary, d.color);
+      const prev = this.state.pushed[d.key];
+      let calendarId = await this.ensureCalendar(d.group, d.calendarSummary, d.color);
       if (prev && prev.hash === d.hash && prev.calendarId === calendarId) continue;
       let written: GEvent;
       try {
@@ -275,21 +295,28 @@ export class GoogleSync {
       } catch (e) {
         // The calendar was deleted in Google: make a new one and try once more.
         if (!(e instanceof GoogleApiError && e.status === 404)) throw e;
-        delete this.state.calendars[d.key];
+        delete this.state.calendars[d.group];
         this.calendarListCache = null;
-        calendarId = await this.ensureCalendar(d.key, d.calendarSummary, d.color);
+        calendarId = await this.ensureCalendar(d.group, d.calendarSummary, d.color);
         written = await this.write(undefined, calendarId, d);
       }
-      this.state.pushed[d.blockId] = { calendarId, eventId: d.event.id, hash: d.hash, etag: written.etag };
+      this.state.pushed[d.key] = { calendarId, eventId: d.event.id, hash: d.hash, etag: written.etag };
     }
-    for (const [blockId, prev] of Object.entries(this.state.pushed)) {
-      if (desired.has(blockId)) continue;
+    const windowStart = this.window().from.slice(0, 10);
+    for (const [key, prev] of Object.entries(this.state.pushed)) {
+      if (desired.has(key)) continue;
+      // Past occurrences that just left the window stay in Google as history.
+      const occurrence = key.split("@")[1];
+      if (occurrence && occurrence < windowStart) {
+        delete this.state.pushed[key];
+        continue;
+      }
       try {
         await this.api.deleteEvent(prev.calendarId, prev.eventId);
       } catch (e) {
         if (!(e instanceof GoogleApiError && (e.status === 404 || e.status === 410))) throw e;
       }
-      delete this.state.pushed[blockId];
+      delete this.state.pushed[key];
     }
   }
 
@@ -329,35 +356,45 @@ export class GoogleSync {
       for (const item of await this.changedEvents(cal.id)) {
         const blockId = item.extendedProperties?.private?.actaBlock;
         if (!blockId) continue; // created directly in Google: ignored for now
-        const prior = seen.get(blockId);
-        if (!prior || prior.item.status === "cancelled") seen.set(blockId, { calendarId: cal.id, item });
+        const occurrence = item.extendedProperties?.private?.actaOccurrence;
+        const key = occurrence ? `${blockId}@${occurrence}` : blockId;
+        const prior = seen.get(key);
+        if (!prior || prior.item.status === "cancelled") seen.set(key, { calendarId: cal.id, item });
       }
     }
     if (seen.size === 0) return;
-    const current = new Map(this.vault.calendarEvents({ from: "0000", to: "9999" }).map((e) => [e.block.id, e]));
-    for (const [blockId, { calendarId, item }] of seen) {
-      const prev = this.state.pushed[blockId];
+    const keyOf = (e: CalendarEvent) => (e.occurrence ? `${e.block.id}@${e.occurrence}` : e.block.id);
+    const current = () => new Map(this.vault.calendarEvents({ from: "0000", to: "9999" }).map((e) => [keyOf(e), e]));
+    let now = current();
+    for (const [key, { calendarId, item }] of seen) {
+      const prev = this.state.pushed[key];
       if (prev && item.etag && item.etag === prev.etag) continue; // our own write coming back
-      const pageId = item.extendedProperties?.private?.actaPage;
-      const existing = current.get(blockId);
+      const existing = now.get(key);
+      const blockId = item.extendedProperties!.private!.actaBlock;
+      const occurrence = existing?.occurrence;
       if (item.status === "cancelled") {
-        if (existing && pageId) await this.vault.removeBlock(existing.pageId, blockId, "google");
-        delete this.state.pushed[blockId];
+        // Deleted in Google: drop that one occurrence, or the whole (non-repeating) block.
+        if (existing && occurrence) await this.vault.skipOccurrence(existing.pageId, blockId, occurrence, "google");
+        else if (existing) await this.vault.removeBlock(existing.pageId, blockId, "google");
+        delete this.state.pushed[key];
+        now = current();
         continue;
       }
-      if (!existing || !item.start?.dateTime || !item.end?.dateTime) continue; // block gone in Acta, or all-day
+      if (!existing || !item.start?.dateTime || !item.end?.dateTime) continue; // gone in Acta, or all-day
       const start = toLocal(item.start.dateTime);
       const end = toLocal(item.end.dateTime);
       if (start !== existing.block.start || end !== existing.block.end) {
-        await this.vault.moveBlock(existing.pageId, blockId, { start, end }, "google");
+        if (occurrence) await this.vault.moveOccurrence(existing.pageId, blockId, occurrence, { start, end }, "google");
+        else await this.vault.moveBlock(existing.pageId, blockId, { start, end }, "google");
+        now = current();
       }
       // Remember what Google has now, so the next push doesn't echo it back.
-      const after = this.vault.calendarEvents({ from: "0000", to: "9999" }).find((e) => e.block.id === blockId);
+      const after = now.get(key);
       if (after) {
         const d = this.describe(after);
-        this.state.pushed[blockId] = { calendarId, eventId: item.id, hash: d.hash, etag: item.etag };
+        this.state.pushed[key] = { calendarId, eventId: item.id, hash: d.hash, etag: item.etag };
         // Title or project differ from Google? Leave the hash stale so Acta's version is pushed.
-        if (item.summary !== d.event.summary || calendarId !== this.state.calendars[d.key]?.id) this.state.pushed[blockId].hash = "";
+        if (item.summary !== d.event.summary || calendarId !== this.state.calendars[d.group]?.id) this.state.pushed[key].hash = "";
       }
     }
   }
