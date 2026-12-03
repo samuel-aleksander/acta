@@ -276,6 +276,9 @@ td.col-title:hover .open-hint { display: inline-block; }
 .gdot.off { background: var(--gray-strong); }
 .gdot.err { background: var(--red-strong); }
 .gerr { color: var(--danger); width: 100%; }
+.gcal-pick { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.gcal-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fc .ev-google { box-shadow: none; cursor: default; }
 
 .dialog-choices { display: flex; flex-direction: column; gap: 6px; }
 .dialog-choices .btn { text-align: left; }

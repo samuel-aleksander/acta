@@ -1,6 +1,7 @@
 // Google sign-in for Acta (OAuth "installed app" flow with PKCE, loopback redirect).
 // The refresh token is kept in the macOS Keychain (or a 0600 file elsewhere), never
-// in the vault or the code repo. Only one narrow scope is requested and accepted.
+// in the vault or the code repo. Acta asks for full access only to the calendars it
+// creates, and read-only access to your other calendars so it can show them.
 import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -8,8 +9,14 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, platform } from "node:os";
 import { dirname, join } from "node:path";
 
-/** Acta may only see and change calendars it created itself. */
+/** Acta may only change calendars it created itself. */
 export const SCOPE = "https://www.googleapis.com/auth/calendar.app.created";
+/** Read-only: show events from your other calendars, and list them so you can pick. */
+export const READ_SCOPES = [
+  "https://www.googleapis.com/auth/calendar.events.readonly",
+  "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+];
+const REQUESTED = [SCOPE, ...READ_SCOPES];
 
 export function appSupportDir(): string {
   return platform() === "darwin" ? join(homedir(), "Library", "Application Support", "Acta") : join(homedir(), ".config", "acta");
@@ -106,6 +113,12 @@ export class GoogleAuth {
     return (await this.store.get()) !== null;
   }
 
+  /** True when you allowed Acta to read your other calendars. */
+  async canReadCalendars(): Promise<boolean> {
+    const granted = new Set((await this.store.get())?.scope.split(" ") ?? []);
+    return READ_SCOPES.every((x) => granted.has(x));
+  }
+
   private async client(): Promise<ClientInfo> {
     if (!this.configured()) {
       throw new GoogleAuthError(`No Google OAuth client found. Save the "Desktop app" client JSON from Google Cloud as ${this.clientPath}.`);
@@ -129,7 +142,7 @@ export class GoogleAuth {
       client_id,
       redirect_uri: redirect,
       response_type: "code",
-      scope: SCOPE,
+      scope: REQUESTED.join(" "),
       access_type: "offline",
       prompt: "consent", // always return a refresh token
       include_granted_scopes: "false",
@@ -161,11 +174,17 @@ export class GoogleAuth {
     const data = (await res.json()) as { access_token?: string; refresh_token?: string; expires_in?: number; scope?: string; error_description?: string; error?: string };
     if (!res.ok || !data.refresh_token) throw new GoogleAuthError(`Google sign-in failed: ${data.error_description ?? data.error ?? "no refresh token returned"}`);
     const scopes = new Set((data.scope ?? "").split(" ").filter(Boolean));
-    if (scopes.size !== 1 || !scopes.has(SCOPE)) {
+    // Google lets you untick the read-only permissions; Acta then just doesn't show
+    // your other calendars. Anything beyond what was asked is refused.
+    if (!scopes.has(SCOPE) || [...scopes].some((x) => !REQUESTED.includes(x))) {
       await this.revoke(data.refresh_token);
-      throw new GoogleAuthError(`Google granted different permissions than requested (${[...scopes].join(", ")}). Nothing was saved.`);
+      throw new GoogleAuthError(
+        scopes.has(SCOPE)
+          ? `Google granted different permissions than requested (${[...scopes].join(", ")}). Nothing was saved.`
+          : "Acta needs permission to manage the calendars it creates. Connect again and leave that box ticked.",
+      );
     }
-    await this.store.set({ refresh_token: data.refresh_token, scope: SCOPE });
+    await this.store.set({ refresh_token: data.refresh_token, scope: [...scopes].join(" ") });
     this.access = { token: data.access_token!, expires: Date.now() + ((data.expires_in ?? 3600) - 60) * 1000 };
   }
 

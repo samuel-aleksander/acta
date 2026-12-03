@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,7 +10,8 @@ import { Vault } from "../core/vault.ts";
 import { apiRouter } from "./api.ts";
 import { loadConfig } from "./config.ts";
 import { GoogleCalendarApi } from "./google/api.ts";
-import { GoogleAuth } from "./google/auth.ts";
+import { appSupportDir, GoogleAuth } from "./google/auth.ts";
+import { GoogleOverlay } from "./google/overlay.ts";
 import { googleRouter } from "./google/routes.ts";
 import { GoogleSync } from "./google/sync.ts";
 import { createMcpServer } from "./mcp.ts";
@@ -50,7 +52,13 @@ const googleSync = new GoogleSync(vault, new GoogleCalendarApi(googleAuth), {
   clientPath: googleAuth.clientPath,
 });
 googleSync.start();
-app.use("/api/google", googleRouter(googleAuth, googleSync, config.port));
+const calendarApi = new GoogleCalendarApi(googleAuth);
+const googleOverlay = new GoogleOverlay(calendarApi, {
+  statePath: join(appSupportDir(), `google-view-${createHash("sha256").update(config.vaultPath).digest("hex").slice(0, 16)}.json`),
+  canRead: async () => googleAuth.configured() && (await googleAuth.canReadCalendars()),
+  ownCalendarIds: () => googleSync.ownCalendarIds(),
+});
+app.use("/api/google", googleRouter(googleAuth, googleSync, googleOverlay, config.port));
 
 app.use("/api", apiRouter(vault));
 

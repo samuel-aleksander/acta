@@ -123,12 +123,13 @@ Acta mirrors your time blocks into Google Calendar, two ways:
 - **Each project gets its own Google calendar** ("Acta · Job search"). Tasks without a project go into a calendar called "Acta". Every time block becomes an event. Google doesn't let Acta set calendar colors with its narrow access, so pick them yourself in Google Calendar; Acta won't overwrite them.
 - **Changes in Acta reach Google within a few seconds.** Moving or deleting an event in Google (on the web or your phone) updates the task in Acta within a minute, and right away when you open the Calendar screen.
 - **Acta decides titles and projects; Google can change times.** Events you create directly in an Acta calendar are ignored for now.
-- **Narrow access:** Acta asks only for `calendar.app.created`, so it can see and change only the calendars it created. Your other calendars stay private. The sign-in token is stored in the macOS Keychain.
+- **Your own Google calendars show up in Acta, read-only.** Pick which ones under **Calendars** on the Calendar screen (by default, the ones you show in Google). Their events are fetched for the range on screen, kept in memory for a minute, and never written to your vault.
+- **Access:** Acta can change only the calendars it created (`calendar.app.created`). To show your other calendars it can also read your events and your list of calendars (`calendar.events.readonly`, `calendar.calendarlist.readonly`). Google lets you untick those two when you sign in; Acta then just doesn't show your calendars. The sign-in token is stored in the macOS Keychain.
 
 **One-time setup** (about 5 minutes, in [Google Cloud Console](https://console.cloud.google.com/)):
 
 1. Create a project named `Acta` and enable the **Google Calendar API**.
-2. Under **Google Auth Platform**, fill in the app name `Acta` (audience: External). Add the scope `https://www.googleapis.com/auth/calendar.app.created`, then **Publish app** so it's "In production". In "Testing" mode, Google signs you out every 7 days.
+2. Under **Google Auth Platform**, fill in the app name `Acta` (audience: External). Under **Data access**, add the scopes `https://www.googleapis.com/auth/calendar.app.created`, `https://www.googleapis.com/auth/calendar.events.readonly` and `https://www.googleapis.com/auth/calendar.calendarlist.readonly`. Add an app home page and privacy policy link under **Branding** (Google requires them to publish), then **Publish app** so it's "In production". In "Testing" mode, Google signs you out every 7 days.
 3. Under **Clients**, create a **Desktop app** client and download its JSON.
 4. Save the JSON as `~/Library/Application Support/Acta/google-client.json`, or set `ACTA_GOOGLE_CLIENT`. It's outside the repo, so it never gets committed.
 5. In Acta, open **Calendar** and click **Connect Google Calendar**. Google warns that the app isn't verified: choose Advanced → Go to Acta.

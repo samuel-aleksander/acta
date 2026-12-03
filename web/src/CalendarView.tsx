@@ -7,7 +7,18 @@ import dayGridPlugin from "@fullcalendar/daygrid";
 import interactionPlugin, { Draggable } from "@fullcalendar/interaction";
 import type { EventClickArg, EventDropArg, EventInput, DateSelectArg, EventContentArg } from "@fullcalendar/core";
 import type { EventReceiveArg, EventResizeDoneArg } from "@fullcalendar/interaction";
-import { api, formatMinutes, localTime, type BacklogItem, type CalendarEvent, type DatabaseInfo, type GoogleStatus, type PageRef } from "./api.ts";
+import {
+  api,
+  formatMinutes,
+  localTime,
+  type BacklogItem,
+  type CalendarEvent,
+  type DatabaseInfo,
+  type GoogleCalendars,
+  type GoogleEvent,
+  type GoogleStatus,
+  type PageRef,
+} from "./api.ts";
 import { formatBlock, formatDate, goPage, Popover } from "./components.tsx";
 import { useLive, useLiveQuery } from "./live.tsx";
 
@@ -50,6 +61,18 @@ export function CalendarView({ databases }: { databases: DatabaseInfo[] }) {
     [range?.from, range?.to, group],
   );
   const { data: backlog } = useLiveQuery(() => api.backlog(group), [group]);
+  // Your other Google calendars, read-only. The server keeps them for a minute.
+  const { data: gcals, reload: reloadGcals } = useLiveQuery(() => api.googleCalendars().catch(() => undefined), []);
+  const { data: gevents, reload: reloadGevents } = useLiveQuery(
+    () => (range && gcals?.canRead ? api.googleEvents(range.from, range.to).catch(() => [] as GoogleEvent[]) : Promise.resolve([] as GoogleEvent[])),
+    [range?.from, range?.to, gcals],
+  );
+  useEffect(() => {
+    const t = window.setInterval(reloadGevents, 60_000);
+    return () => window.clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const [gdetail, setGdetail] = useState<{ anchor: DOMRect; event: GoogleEvent } | null>(null);
   const [picker, setPicker] = useState<{ anchor: DOMRect; start: string; end: string } | null>(null);
   const [detail, setDetail] = useState<{ anchor: DOMRect; event: CalendarEvent } | null>(null);
   const [query, setQuery] = useState("");
@@ -77,7 +100,7 @@ export function CalendarView({ databases }: { databases: DatabaseInfo[] }) {
 
   const fcEvents: EventInput[] = useMemo(
     () =>
-      (events ?? []).map((e) => ({
+      (events ?? []).map((e): EventInput => ({
         id: `${e.pageId}:${e.block.id}:${e.occurrence ?? ""}`,
         title: e.title,
         start: e.block.start,
@@ -87,9 +110,24 @@ export function CalendarView({ databases }: { databases: DatabaseInfo[] }) {
         textColor: `var(--${e.color}-fg)`,
         classNames: e.done ? ["ev-done"] : [],
         extendedProps: { event: e },
-      })),
-    [events],
+      })).concat(
+        (gevents ?? []).map((g) => ({
+          id: `g:${g.id}`,
+          title: g.title,
+          start: g.start,
+          end: g.end,
+          allDay: g.allDay,
+          editable: false,
+          backgroundColor: `color-mix(in srgb, ${g.color} 16%, var(--bg))`,
+          borderColor: g.color,
+          textColor: "var(--text)",
+          classNames: ["ev-google"],
+          extendedProps: { google: g },
+        })),
+      ),
+    [events, gevents],
   );
+  const hasAllDay = (gevents ?? []).some((g) => g.allDay);
 
   if (!setup) return <div className="empty muted">Loading…</div>;
   if (setup.sources.length === 0) return <CalendarSetupCard databases={databases} />;
@@ -126,6 +164,8 @@ export function CalendarView({ databases }: { databases: DatabaseInfo[] }) {
     setPicker({ anchor, start: localTime(info.start), end: localTime(info.end) });
   };
   const onClick = (info: EventClickArg) => {
+    const g = info.event.extendedProps.google as GoogleEvent | undefined;
+    if (g) return setGdetail({ anchor: info.el.getBoundingClientRect(), event: g });
     setDetail({ anchor: info.el.getBoundingClientRect(), event: info.event.extendedProps.event as CalendarEvent });
   };
 
@@ -150,7 +190,13 @@ export function CalendarView({ databases }: { databases: DatabaseInfo[] }) {
               </option>
             ))}
           </select>
-          <GoogleBar />
+          <GoogleBar
+            calendars={gcals}
+            onCalendarsChange={() => {
+              reloadGcals();
+              reloadGevents();
+            }}
+          />
           {groupInfo && (
             <a className="small muted" href={`#/page/${encodeURIComponent(groupInfo.id)}`}>
               <span className={`swatch s-${groupInfo.color}`} /> Open {groupInfo.title} →
@@ -178,7 +224,7 @@ export function CalendarView({ databases }: { databases: DatabaseInfo[] }) {
           firstDay={1}
           height="100%"
           nowIndicator
-          allDaySlot={false}
+          allDaySlot={hasAllDay}
           scrollTime="07:30:00"
           slotDuration="00:30:00"
           snapDuration="00:15:00"
@@ -212,6 +258,27 @@ export function CalendarView({ databases }: { databases: DatabaseInfo[] }) {
             bump();
           }}
         />
+      )}
+      {gdetail && (
+        <Popover anchor={gdetail.anchor} onClose={() => setGdetail(null)} width={280}>
+          <div className="pad stack">
+            <div className="event-detail-title">
+              <span className="swatch" style={{ background: gdetail.event.color }} /> {gdetail.event.title}
+            </div>
+            <div className="small muted">{formatGoogleTime(gdetail.event)}</div>
+            {gdetail.event.location && <div className="small">{gdetail.event.location}</div>}
+            <div className="small muted">
+              {gdetail.event.calendar} · Google Calendar, read-only
+            </div>
+            {gdetail.event.link && (
+              <div className="row">
+                <a className="btn small" href={gdetail.event.link} target="_blank" rel="noopener noreferrer">
+                  Open in Google Calendar
+                </a>
+              </div>
+            )}
+          </div>
+        </Popover>
       )}
       {detail && (
         <Popover anchor={detail.anchor} onClose={() => setDetail(null)} width={280}>
@@ -270,7 +337,29 @@ function where(x: { group?: PageRef; path: PageRef[] }): string {
   return [...[...x.path].reverse().map((p) => p.title), x.group?.title].filter(Boolean).join(" · ");
 }
 
+/** "Dec 4, 2026 09:00–10:00", or "Dec 4, 2026 · all day" (end date is exclusive). */
+function formatGoogleTime(g: GoogleEvent): string {
+  if (!g.allDay) return formatBlock({ id: "", start: g.start, end: g.end });
+  const last = new Date(`${g.end}T00:00`);
+  last.setDate(last.getDate() - 1);
+  const lastDay = localTime(last).slice(0, 10);
+  return lastDay <= g.start ? `${formatDate(g.start)} · all day` : `${formatDate(g.start)} – ${formatDate(lastDay)} · all day`;
+}
+
 function EventChip({ arg }: { arg: EventContentArg }) {
+  const g = arg.event.extendedProps.google as GoogleEvent | undefined;
+  if (g) {
+    return (
+      <div className="ev">
+        <div className="ev-title">{arg.event.title}</div>
+        {!g.allDay && (
+          <div className="ev-meta">
+            {arg.timeText} · {g.calendar}
+          </div>
+        )}
+      </div>
+    );
+  }
   const e = arg.event.extendedProps.event as CalendarEvent | undefined;
   return (
     <div className="ev">
@@ -395,8 +484,9 @@ function ago(iso?: string): string {
   return `${Math.round(s / 3600)} h ago`;
 }
 
-/** Google Calendar connection and sync status. */
-function GoogleBar() {
+/** Google Calendar connection and sync status, and which of your calendars to show. */
+function GoogleBar({ calendars, onCalendarsChange }: { calendars?: GoogleCalendars; onCalendarsChange: () => void }) {
+  const [pick, setPick] = useState<DOMRect | null>(null);
   const { version } = useLive();
   const [status, setStatus] = useState<GoogleStatus>();
   const [busy, setBusy] = useState(false);
@@ -452,6 +542,42 @@ function GoogleBar() {
       <button className="btn ghost small" disabled={busy} onClick={() => act(() => api.googleSync())}>
         Sync
       </button>
+      {calendars?.canRead ? (
+        <button className="btn ghost small" disabled={busy} onClick={(e) => setPick(e.currentTarget.getBoundingClientRect())}>
+          Calendars
+        </button>
+      ) : (
+        <button
+          className="btn ghost small"
+          disabled={busy}
+          title="Show events from your own Google calendars here (read-only). Google asks you to allow it."
+          onClick={connect}
+        >
+          Show my calendars
+        </button>
+      )}
+      {pick && calendars && (
+        <Popover anchor={pick} onClose={() => setPick(null)} width={280}>
+          <div className="pad small muted">Show on Acta's calendar (read-only)</div>
+          <div className="menu-list">
+            {calendars.calendars.map((c) => (
+              <label key={c.id} className="menu-item gcal-pick">
+                <input
+                  type="checkbox"
+                  checked={c.shown}
+                  onChange={(e) => {
+                    const shown = calendars.calendars.filter((x) => (x.id === c.id ? e.target.checked : x.shown)).map((x) => x.id);
+                    void attempt(() => api.setGoogleCalendars(shown)).then(onCalendarsChange);
+                  }}
+                />
+                <span className="swatch" style={{ background: c.color }} />
+                <span className="gcal-name">{c.name}</span>
+              </label>
+            ))}
+            {calendars.calendars.length === 0 && <div className="menu-empty">No other calendars in this Google account.</div>}
+          </div>
+        </Popover>
+      )}
       <button
         className="btn ghost small"
         disabled={busy}

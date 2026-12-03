@@ -5,7 +5,13 @@ import type { GoogleAuth } from "./auth.ts";
 export interface GCalendar {
   id: string;
   summary?: string;
+  /** The name you gave it in Google, if you renamed a shared calendar. */
+  summaryOverride?: string;
   description?: string;
+  backgroundColor?: string;
+  primary?: boolean;
+  /** Shown in Google Calendar's own list. */
+  selected?: boolean;
 }
 
 export interface GEventTime {
@@ -24,6 +30,8 @@ export interface GEvent {
   start?: GEventTime;
   end?: GEventTime;
   extendedProperties?: { private?: Record<string, string> };
+  location?: string;
+  htmlLink?: string;
 }
 
 export interface EventPage {
@@ -54,10 +62,17 @@ export interface CalendarApi {
   listEvents(calendarId: string, opts: { syncToken?: string; pageToken?: string }): Promise<EventPage>;
 }
 
+/** Read-only access to your other calendars (needs the read scopes). */
+export interface CalendarReadApi {
+  listCalendars(): Promise<GCalendar[]>;
+  /** Every event (repeating ones expanded) overlapping timeMin..timeMax (RFC 3339). */
+  eventsBetween(calendarId: string, timeMin: string, timeMax: string): Promise<GEvent[]>;
+}
+
 const BASE = "https://www.googleapis.com/calendar/v3";
 const enc = encodeURIComponent;
 
-export class GoogleCalendarApi implements CalendarApi {
+export class GoogleCalendarApi implements CalendarApi, CalendarReadApi {
   constructor(private auth: GoogleAuth) {}
 
   private async request<T>(method: string, path: string, query: Record<string, string> = {}, body?: unknown, retried = false): Promise<T> {
@@ -115,6 +130,24 @@ export class GoogleCalendarApi implements CalendarApi {
 
   async deleteEvent(calendarId: string, eventId: string) {
     await this.request("DELETE", `/calendars/${enc(calendarId)}/events/${enc(eventId)}`);
+  }
+
+  async eventsBetween(calendarId: string, timeMin: string, timeMax: string): Promise<GEvent[]> {
+    const out: GEvent[] = [];
+    let pageToken: string | undefined;
+    do {
+      const r = await this.request<EventPage>("GET", `/calendars/${enc(calendarId)}/events`, {
+        timeMin,
+        timeMax,
+        singleEvents: "true",
+        orderBy: "startTime",
+        maxResults: "2500",
+        ...(pageToken ? { pageToken } : {}),
+      });
+      out.push(...r.items);
+      pageToken = r.nextPageToken;
+    } while (pageToken);
+    return out;
   }
 
   listEvents(calendarId: string, opts: { syncToken?: string; pageToken?: string }) {

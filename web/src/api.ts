@@ -63,6 +63,10 @@ export const api = {
   googleConnect: (returnTo: string) => call<{ url: string }>("POST", "/google/connect", { returnTo }),
   googleSync: () => call<GoogleStatus>("POST", "/google/sync"),
   googleDisconnect: () => call<GoogleStatus>("POST", "/google/disconnect"),
+  /** Your other Google calendars (read-only), and which ones Acta shows. */
+  googleCalendars: () => call<GoogleCalendars>("GET", "/google/calendars"),
+  setGoogleCalendars: (shown: string[]) => call<GoogleCalendars>("PUT", "/google/calendars", { shown }),
+  googleEvents: (from: string, to: string) => call<GoogleEvent[]>("GET", `/google/events?from=${enc(from)}&to=${enc(to)}`),
   search: (q: string, db?: string) => call<PageRef[]>("GET", `/search?q=${enc(q)}${db ? `&db=${enc(db)}` : ""}`),
 };
 
@@ -82,6 +86,27 @@ export interface GoogleStatus {
   calendars: number;
   events: number;
   clientPath?: string;
+}
+
+export interface GoogleCalendars {
+  /** False until you allow Acta to read your Google calendars. */
+  canRead: boolean;
+  calendars: { id: string; name: string; color: string; primary: boolean; shown: boolean }[];
+}
+
+/** An event from one of your other Google calendars (read-only in Acta). */
+export interface GoogleEvent {
+  id: string;
+  calendarId: string;
+  calendar: string;
+  title: string;
+  /** Timed: local "YYYY-MM-DDTHH:mm". All-day: "YYYY-MM-DD", end exclusive. */
+  start: string;
+  end: string;
+  allDay: boolean;
+  color: string;
+  location?: string;
+  link?: string;
 }
 
 /** Date -> local "YYYY-MM-DDTHH:mm" (how Acta stores times). */
