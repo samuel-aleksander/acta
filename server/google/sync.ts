@@ -70,6 +70,16 @@ const PAST_DAYS = 60;
 const AHEAD_DAYS = 180;
 const MARKER = "acta-group:";
 
+/**
+ * Google refuses calendar-list calls made with only calendar.app.created: 403 for
+ * listing, 401 "Invalid Credentials" for one calendar's entry. The API client has
+ * already retried a 401 with a fresh token, so a 401 here is a refusal, not a
+ * signed-out user (that surfaces as a GoogleAuthError).
+ */
+function refusedByScope(e: unknown): boolean {
+  return e instanceof GoogleApiError && (e.status === 401 || e.status === 403);
+}
+
 /** Google event ids allow a–v and 0–9: hex-encode the block id. */
 export function eventIdFor(blockId: string): string {
   return `acta${Buffer.from(blockId, "utf8").toString("hex")}`;
@@ -195,6 +205,12 @@ export class GoogleSync {
     return next;
   }
 
+  /** Google ids of the calendars Acta created. */
+  async ownCalendarIds(): Promise<string[]> {
+    await this.load();
+    return Object.values(this.state.calendars).map((c) => c.id);
+  }
+
   /** Forget the sync state (after disconnecting). Google calendars are left as they are. */
   async reset(): Promise<void> {
     this.state = { calendars: {}, syncTokens: {}, pushed: {} };
@@ -256,7 +272,12 @@ export class GoogleSync {
     const hex = COLOR_HEX[color];
     let cal = this.state.calendars[key];
     if (!cal) {
-      this.calendarListCache ??= await this.api.listCalendars();
+      // Reading the calendar list needs more than calendar.app.created, so Google
+      // refuses it. Then the calendar can't be recovered and a new one is created.
+      this.calendarListCache ??= await this.api.listCalendars().catch((e) => {
+        if (refusedByScope(e)) return [];
+        throw e;
+      });
       const found = this.calendarListCache.find((c) => c.description?.includes(`${MARKER}${key}`));
       const id =
         found?.id ??
@@ -275,7 +296,11 @@ export class GoogleSync {
       cal.summary = summary;
     }
     if (cal.color !== hex) {
-      await this.api.setCalendarColor(cal.id, hex, "#ffffff");
+      // Colors live in the calendar list too: with only calendar.app.created Google
+      // refuses, and the calendar keeps Google's default color.
+      await this.api.setCalendarColor(cal.id, hex, "#ffffff").catch((e) => {
+        if (!refusedByScope(e)) throw e;
+      });
       cal.color = hex;
     }
     return cal.id;

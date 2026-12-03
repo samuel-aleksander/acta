@@ -242,3 +242,41 @@ describe("google sync", () => {
     assert.equal(mine().length, 1);
   });
 });
+
+/** Google as it really answers with only calendar.app.created: no calendar list. */
+class AppCreatedOnlyGoogle extends FakeGoogle {
+  async listCalendars(): Promise<GCalendar[]> {
+    throw new GoogleApiError("Request had insufficient authentication scopes.", 403);
+  }
+  async setCalendarColor(): Promise<void> {
+    throw new GoogleApiError("Invalid Credentials", 401);
+  }
+}
+
+describe("google sync with only calendar.app.created", () => {
+  it("still creates the calendars and events", async () => {
+    const dir2 = await mkdtemp(join(tmpdir(), "acta-gsync-narrow-"));
+    const vault2 = new Vault(join(dir2, "vault"), { commitDebounceMs: 10 });
+    try {
+      await vault2.open({ watchFiles: false });
+      await seedDemo(vault2);
+      const narrow = new AppCreatedOnlyGoogle();
+      const sync2 = new GoogleSync(vault2, narrow, {
+        statePath: join(dir2, "state.json"),
+        appUrl: "http://localhost:5173",
+        isConnected: async () => true,
+        isConfigured: () => true,
+      });
+      const status = await sync2.syncNow();
+      assert.equal(status.lastError, undefined);
+      assert.equal(narrow.calendars.size, 4);
+      assert.equal(status.events, vault2.calendarEvents({ from: "0000", to: "9999" }).length);
+      narrow.calls = [];
+      await sync2.syncNow();
+      assert.deepEqual(narrow.calls, []);
+    } finally {
+      await vault2.close();
+      await rm(dir2, { recursive: true, force: true });
+    }
+  });
+});
