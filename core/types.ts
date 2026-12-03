@@ -186,7 +186,7 @@ export interface CalendarSetup {
   groups: (PageRef & { color: Color })[];
 }
 
-export type Actor = "user" | "claude" | "external";
+export type Actor = "user" | "claude" | "external" | "google";
 
 export interface ChangeEvent {
   kind: "page" | "database" | "vault";

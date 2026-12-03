@@ -3,6 +3,7 @@ import { z } from "zod";
 import { ActaError } from "../core/schema.ts";
 import { COLORS, PROPERTY_TYPES, type Page, type PageSummary, type PropertyDef, type ViewDef } from "../core/types.ts";
 import type { Vault } from "../core/vault.ts";
+import type { GoogleSync } from "./google/sync.ts";
 
 const INSTRUCTIONS = `Acta is the user's personal workspace (a Notion-like app on markdown files).
 - Databases (e.g. "projects", "tasks") hold pages. Each page has typed properties and a markdown body.
@@ -119,7 +120,7 @@ function countPagesWith(vault: Vault, dbId: string, key: string): number {
   return vault.queryPages(dbId).pages.filter((p) => p.properties[key] !== undefined).length;
 }
 
-export function createMcpServer(vault: Vault): McpServer {
+export function createMcpServer(vault: Vault, google?: GoogleSync): McpServer {
   const server = new McpServer({ name: "acta", version: "0.1.0" }, { instructions: INSTRUCTIONS });
 
   server.registerTool(
@@ -482,6 +483,22 @@ export function createMcpServer(vault: Vault): McpServer {
       inputSchema: { database: z.string() },
     },
     tool((a: { database: string }) => vault.setupCalendar(a.database, "claude")),
+  );
+
+  server.registerTool(
+    "sync_google_calendar",
+    {
+      title: "Sync Google Calendar",
+      description: "Sync time blocks with Google Calendar now and report the status (connected, last sync, errors).",
+      inputSchema: {},
+    },
+    tool(async () => {
+      if (!google) throw new ActaError("Google sync isn't available in this server.");
+      const s = await google.syncNow();
+      if (!s.configured) return { ...s, hint: "The Google OAuth client file is missing. The user sets it up once (see README)." };
+      if (!s.connected) return { ...s, hint: "Not connected. The user connects it from Acta's Calendar screen (Connect Google Calendar)." };
+      return s;
+    }),
   );
 
   server.registerTool(

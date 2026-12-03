@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { notifyError } from "./dialogs.tsx";
+import { confirmDialog, notifyError } from "./dialogs.tsx";
 import FullCalendar from "@fullcalendar/react";
 import timeGridPlugin from "@fullcalendar/timegrid";
 import dayGridPlugin from "@fullcalendar/daygrid";
 import interactionPlugin, { Draggable } from "@fullcalendar/interaction";
 import type { EventClickArg, EventDropArg, EventInput, DateSelectArg, EventContentArg } from "@fullcalendar/core";
 import type { EventReceiveArg, EventResizeDoneArg } from "@fullcalendar/interaction";
-import { api, formatMinutes, localTime, type BacklogItem, type CalendarEvent, type DatabaseInfo, type PageRef } from "./api.ts";
+import { api, formatMinutes, localTime, type BacklogItem, type CalendarEvent, type DatabaseInfo, type GoogleStatus, type PageRef } from "./api.ts";
 import { formatBlock, formatDate, goPage, Popover } from "./components.tsx";
 import { useLive, useLiveQuery } from "./live.tsx";
 
@@ -140,6 +140,7 @@ export function CalendarView({ databases }: { databases: DatabaseInfo[] }) {
               </option>
             ))}
           </select>
+          <GoogleBar />
           {groupInfo && (
             <a className="small muted" href={`#/page/${encodeURIComponent(groupInfo.id)}`}>
               <span className={`swatch s-${groupInfo.color}`} /> Open {groupInfo.title} →
@@ -347,6 +348,89 @@ function CalendarSetupCard({ databases }: { databases: DatabaseInfo[] }) {
           Turn on calendar
         </button>
       </div>
+    </div>
+  );
+}
+
+function ago(iso?: string): string {
+  if (!iso) return "never";
+  const s = Math.round((Date.now() - new Date(iso).getTime()) / 1000);
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.round(s / 60)} min ago`;
+  return `${Math.round(s / 3600)} h ago`;
+}
+
+/** Google Calendar connection and sync status. */
+function GoogleBar() {
+  const { version } = useLive();
+  const [status, setStatus] = useState<GoogleStatus>();
+  const [busy, setBusy] = useState(false);
+  const refresh = () => api.googleStatus().then(setStatus).catch(() => undefined);
+  useEffect(() => {
+    void refresh();
+    const t = window.setInterval(refresh, 20_000);
+    return () => window.clearInterval(t);
+  }, [version]);
+  useEffect(() => {
+    // Pull changes made in Google when the calendar opens.
+    api.googleSync().then(setStatus).catch(() => undefined);
+  }, []);
+  if (!status) return null;
+  const act = async (fn: () => Promise<unknown>) => {
+    setBusy(true);
+    try {
+      await fn();
+    } catch (e) {
+      notifyError((e as Error).message);
+    }
+    setBusy(false);
+    void refresh();
+  };
+  const connect = () =>
+    act(async () => {
+      const { url } = await api.googleConnect(`${window.location.origin}/#/calendar`);
+      window.location.href = url;
+    });
+  if (!status.configured) {
+    return (
+      <div className="gbar muted small" title={status.clientPath}>
+        <span className="gdot off" /> Google Calendar: add the OAuth client file to connect (see README)
+      </div>
+    );
+  }
+  if (!status.connected || status.needsReconnect) {
+    return (
+      <div className="gbar">
+        <button className="btn small" disabled={busy} onClick={connect}>
+          {status.needsReconnect ? "Reconnect Google Calendar" : "Connect Google Calendar"}
+        </button>
+        {status.lastError && <div className="small gerr">{status.lastError}</div>}
+      </div>
+    );
+  }
+  return (
+    <div className="gbar small">
+      <span className={`gdot${status.lastError ? " err" : ""}`} />
+      <span className="muted">
+        Google · {status.syncing || busy ? "syncing…" : `synced ${ago(status.lastSync)}`}
+      </span>
+      <button className="btn ghost small" disabled={busy} onClick={() => act(() => api.googleSync())}>
+        Sync
+      </button>
+      <button
+        className="btn ghost small"
+        disabled={busy}
+        onClick={async () => {
+          const ok = await confirmDialog(
+            "Disconnect Google Calendar? Acta stops syncing. The Acta calendars stay in your Google account; delete them there if you don't want them.",
+            { confirmLabel: "Disconnect", danger: true },
+          );
+          if (ok) await act(() => api.googleDisconnect());
+        }}
+      >
+        Disconnect
+      </button>
+      {status.lastError && <div className="small gerr">{status.lastError}</div>}
     </div>
   );
 }

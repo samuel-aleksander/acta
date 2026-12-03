@@ -90,6 +90,25 @@ A dropped task gets the length of its estimate (a number property with unit `min
 
 For a vault created before the calendar existed, open Calendar and click **Turn on calendar**. This adds a Time blocks property to Tasks and a Color to Projects, and gives each project a different color.
 
+## Google Calendar sync
+
+Acta mirrors your time blocks into Google Calendar, two ways:
+
+- **Each project gets its own Google calendar** ("Acta · Job search"), in the project's color. Tasks without a project go into a calendar called "Acta". Every time block becomes an event.
+- **Changes in Acta reach Google within a few seconds.** Moving or deleting an event in Google (on the web or your phone) updates the task in Acta within a minute, and right away when you open the Calendar screen.
+- **Acta decides titles and projects; Google can change times.** Events you create directly in an Acta calendar are ignored for now.
+- **Narrow access:** Acta asks only for `calendar.app.created`, so it can see and change only the calendars it created. Your other calendars stay private. The sign-in token is stored in the macOS Keychain.
+
+**One-time setup** (about 5 minutes, in [Google Cloud Console](https://console.cloud.google.com/)):
+
+1. Create a project named `Acta` and enable the **Google Calendar API**.
+2. Under **Google Auth Platform**, fill in the app name `Acta` (audience: External). Add the scope `https://www.googleapis.com/auth/calendar.app.created`, then **Publish app** so it's "In production". In "Testing" mode, Google signs you out every 7 days.
+3. Under **Clients**, create a **Desktop app** client and download its JSON.
+4. Save the JSON as `~/Library/Application Support/Acta/google-client.json`, or set `ACTA_GOOGLE_CLIENT`. It's outside the repo, so it never gets committed.
+5. In Acta, open **Calendar** and click **Connect Google Calendar**. Google warns that the app isn't verified: choose Advanced → Go to Acta.
+
+Sync state lives in `~/Library/Application Support/Acta/`. Disconnecting stops the sync and leaves the Acta calendars in Google.
+
 ## Connect Claude (MCP)
 
 While Acta is running, the MCP endpoint is `http://localhost:4317/mcp`.
@@ -115,7 +134,7 @@ claude mcp add --transport http acta http://localhost:4317/mcp
 
 The stdio bridge forwards everything to the running server, so only one process ever writes your files.
 
-**Tools:** `list_databases`, `create_database`, `update_database`, `add_property`, `update_property`, `remove_property`, `set_views`, `query_pages`, `get_page`, `create_page`, `update_page`, `delete_page`, `search_pages`, `recent_changes`, and for the calendar `get_calendar`, `get_backlog`, `schedule_task`, `move_time_block`, `remove_time_block`, `setup_calendar`.
+**Tools:** `list_databases`, `create_database`, `update_database`, `add_property`, `update_property`, `remove_property`, `set_views`, `query_pages`, `get_page`, `create_page`, `update_page`, `delete_page`, `search_pages`, `recent_changes`, and for the calendar `get_calendar`, `get_backlog`, `schedule_task`, `move_time_block`, `remove_time_block`, `setup_calendar`, and `sync_google_calendar`.
 
 **Safety:**
 - Deletes go to `.trash/`.
@@ -140,6 +159,6 @@ npm start         # production build served by the API server on :4317
 
 1. ~~Databases, pages, relations, table/board views, MCP~~ (phase 1)
 2. ~~Calendar view: drag tasks into time blocks, colored by project~~ (phase 2)
-3. Two-way Google Calendar sync
+3. ~~Two-way Google Calendar sync~~ (phase 3)
 4. Time metrics per project and task
 5. Phone access (same server on an always-on machine, over Tailscale)

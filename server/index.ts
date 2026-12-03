@@ -8,6 +8,10 @@ import { seedDemo, seedStarter } from "../core/seed.ts";
 import { Vault } from "../core/vault.ts";
 import { apiRouter } from "./api.ts";
 import { loadConfig } from "./config.ts";
+import { GoogleCalendarApi } from "./google/api.ts";
+import { GoogleAuth } from "./google/auth.ts";
+import { googleRouter } from "./google/routes.ts";
+import { GoogleSync } from "./google/sync.ts";
 import { createMcpServer } from "./mcp.ts";
 
 const config = loadConfig();
@@ -37,11 +41,22 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   next();
 });
 
+// Google Calendar sync (does nothing until you connect it from the Calendar screen).
+const googleAuth = new GoogleAuth(config.vaultPath);
+const googleSync = new GoogleSync(vault, new GoogleCalendarApi(googleAuth), {
+  appUrl: process.env.ACTA_APP_URL || "http://localhost:5173",
+  isConnected: () => googleAuth.connected(),
+  isConfigured: () => googleAuth.configured(),
+  clientPath: googleAuth.clientPath,
+});
+googleSync.start();
+app.use("/api/google", googleRouter(googleAuth, googleSync, config.port));
+
 app.use("/api", apiRouter(vault));
 
 // MCP over Streamable HTTP (stateless: one server per request, sharing the vault).
 app.post("/mcp", async (req: Request, res: Response) => {
-  const server = createMcpServer(vault);
+  const server = createMcpServer(vault, googleSync);
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   res.on("close", () => {
     void transport.close();
@@ -86,6 +101,7 @@ const httpServer = app.listen(config.port, "127.0.0.1", (err?: Error) => {
 
 const shutdown = async () => {
   httpServer.close();
+  googleSync.stop();
   await vault.close(); // commits any pending edits
   process.exit(0);
 };

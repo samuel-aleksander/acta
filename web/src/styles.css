@@ -270,3 +270,9 @@ td.col-title:hover .open-hint { display: inline-block; }
 .toast { background: var(--red-bg); color: var(--red-fg); padding: 10px 14px; border-radius: 8px; box-shadow: var(--shadow); cursor: pointer; max-width: 520px; }
 
 .part-of { display: flex; align-items: center; gap: 8px; margin: -4px 0 14px 4px; min-height: 26px; }
+
+.gbar { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.gdot { width: 8px; height: 8px; border-radius: 50%; background: var(--green-strong); display: inline-block; }
+.gdot.off { background: var(--gray-strong); }
+.gdot.err { background: var(--red-strong); }
+.gerr { color: var(--danger); width: 100%; }

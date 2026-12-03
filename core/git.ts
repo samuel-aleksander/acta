@@ -8,6 +8,7 @@ const AUTHORS: Record<Actor, string> = {
   user: "You (via Acta)",
   claude: "Claude (via Acta)",
   external: "External edit (via Acta)",
+  google: "Google Calendar (via Acta)",
 };
 
 const VAULT_GITIGNORE = `.trash/
@@ -121,7 +122,7 @@ export class VaultGit {
     await this.git(["--literal-pathspecs", "add", "-A", "--", ...toStage]);
     const staged = await this.git(["diff", "--cached", "--name-only"]);
     if (!staged.trim()) return;
-    const prefix = actor === "claude" ? "Claude: " : actor === "external" ? "External: " : "";
+    const prefix = actor === "claude" ? "Claude: " : actor === "external" ? "External: " : actor === "google" ? "Google Calendar: " : "";
     const subject = messages.length === 1 ? messages[0] : `${messages[0]} (+${messages.length - 1} more)`;
     const body = messages.length > 1 ? `\n\n${messages.map((m) => `- ${m}`).join("\n")}` : "";
     const name = AUTHORS[actor];

@@ -55,6 +55,10 @@ export const api = {
   moveBlock: (pageId: string, blockId: string, time: { start: string; end: string }) =>
     call<{ block: TimeBlock }>("PATCH", `/pages/${enc(pageId)}/blocks/${enc(blockId)}`, time),
   removeBlock: (pageId: string, blockId: string) => call<unknown>("DELETE", `/pages/${enc(pageId)}/blocks/${enc(blockId)}`),
+  googleStatus: () => call<GoogleStatus>("GET", "/google/status"),
+  googleConnect: (returnTo: string) => call<{ url: string }>("POST", "/google/connect", { returnTo }),
+  googleSync: () => call<GoogleStatus>("POST", "/google/sync"),
+  googleDisconnect: () => call<GoogleStatus>("POST", "/google/disconnect"),
   search: (q: string, db?: string) => call<PageRef[]>("GET", `/search?q=${enc(q)}${db ? `&db=${enc(db)}` : ""}`),
 };
 
@@ -62,6 +66,18 @@ export function propName(key: string, def?: PropertyDef): string {
   if (def?.name) return def.name;
   const spaced = key.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ");
   return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+}
+
+export interface GoogleStatus {
+  configured: boolean;
+  connected: boolean;
+  syncing: boolean;
+  lastSync?: string;
+  lastError?: string;
+  needsReconnect?: boolean;
+  calendars: number;
+  events: number;
+  clientPath?: string;
 }
 
 /** Date -> local "YYYY-MM-DDTHH:mm" (how Acta stores times). */

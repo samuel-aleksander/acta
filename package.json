@@ -15,7 +15,7 @@
     "build": "vite build",
     "start": "vite build && tsx server/index.ts",
     "typecheck": "tsc --noEmit",
-    "test": "node --import tsx --test core/*.test.ts",
+    "test": "node --import tsx --test core/*.test.ts server/**/*.test.ts",
     "mcp:stdio": "tsx server/mcp-stdio.ts"
   },
   "dependencies": {
