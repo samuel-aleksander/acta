@@ -10,6 +10,12 @@ export function LiveProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const es = new EventSource("/api/events");
     let timer: number | undefined;
+    // After a reconnect (e.g. the server restarted) changes may have been missed: refetch.
+    let opened = false;
+    es.onopen = () => {
+      if (opened) setState((s) => ({ ...s, version: s.version + 1 }));
+      opened = true;
+    };
     es.onmessage = (m) => {
       const ev = JSON.parse(m.data) as ChangeEvent;
       window.clearTimeout(timer);
