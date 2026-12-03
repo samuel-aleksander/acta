@@ -24,6 +24,7 @@ import { useLive, useLiveQuery } from "./live.tsx";
 
 const GROUP_KEY = "acta.calendar.group";
 const VIEW_KEY = "acta.calendar.view";
+const GOOGLE_KEY = "acta.calendar.hideGoogle";
 
 function readPref(key: string): string | undefined {
   try {
@@ -62,10 +63,11 @@ export function CalendarView({ databases }: { databases: DatabaseInfo[] }) {
   );
   const { data: backlog } = useLiveQuery(() => api.backlog(group), [group]);
   // Your other Google calendars, read-only. The server keeps them for a minute.
+  const [hideGoogle, setHideGoogle] = useState(() => readPref(GOOGLE_KEY) === "1");
   const { data: gcals, reload: reloadGcals } = useLiveQuery(() => api.googleCalendars().catch(() => undefined), []);
   const { data: gevents, reload: reloadGevents } = useLiveQuery(
-    () => (range && gcals?.canRead ? api.googleEvents(range.from, range.to).catch(() => [] as GoogleEvent[]) : Promise.resolve([] as GoogleEvent[])),
-    [range?.from, range?.to, gcals],
+    () => (range && gcals?.canRead && !hideGoogle ? api.googleEvents(range.from, range.to).catch(() => [] as GoogleEvent[]) : Promise.resolve([] as GoogleEvent[])),
+    [range?.from, range?.to, gcals, hideGoogle],
   );
   useEffect(() => {
     const t = window.setInterval(reloadGevents, 60_000);
@@ -111,7 +113,7 @@ export function CalendarView({ databases }: { databases: DatabaseInfo[] }) {
         classNames: e.done ? ["ev-done"] : [],
         extendedProps: { event: e },
       })).concat(
-        (gevents ?? []).map((g) => ({
+        (hideGoogle ? [] : gevents ?? []).map((g) => ({
           id: `g:${g.id}`,
           title: g.title,
           start: g.start,
@@ -125,9 +127,9 @@ export function CalendarView({ databases }: { databases: DatabaseInfo[] }) {
           extendedProps: { google: g },
         })),
       ),
-    [events, gevents],
+    [events, gevents, hideGoogle],
   );
-  const hasAllDay = (gevents ?? []).some((g) => g.allDay);
+  const hasAllDay = !hideGoogle && (gevents ?? []).some((g) => g.allDay);
 
   if (!setup) return <div className="empty muted">Loading…</div>;
   if (setup.sources.length === 0) return <CalendarSetupCard databases={databases} />;
@@ -192,6 +194,11 @@ export function CalendarView({ databases }: { databases: DatabaseInfo[] }) {
           </select>
           <GoogleBar
             calendars={gcals}
+            hidden={hideGoogle}
+            onHiddenChange={(h) => {
+              setHideGoogle(h);
+              writePref(GOOGLE_KEY, h ? "1" : undefined);
+            }}
             onCalendarsChange={() => {
               reloadGcals();
               reloadGevents();
@@ -485,7 +492,18 @@ function ago(iso?: string): string {
 }
 
 /** Google Calendar connection and sync status, and which of your calendars to show. */
-function GoogleBar({ calendars, onCalendarsChange }: { calendars?: GoogleCalendars; onCalendarsChange: () => void }) {
+function GoogleBar({
+  calendars,
+  hidden,
+  onHiddenChange,
+  onCalendarsChange,
+}: {
+  calendars?: GoogleCalendars;
+  /** Your Google events are hidden from the calendar (sync goes on). */
+  hidden: boolean;
+  onHiddenChange: (hidden: boolean) => void;
+  onCalendarsChange: () => void;
+}) {
   const [pick, setPick] = useState<DOMRect | null>(null);
   const { version } = useLive();
   const [status, setStatus] = useState<GoogleStatus>();
@@ -543,9 +561,18 @@ function GoogleBar({ calendars, onCalendarsChange }: { calendars?: GoogleCalenda
         Sync
       </button>
       {calendars?.canRead ? (
-        <button className="btn ghost small" disabled={busy} onClick={(e) => setPick(e.currentTarget.getBoundingClientRect())}>
-          Calendars
-        </button>
+        <>
+          <button className="btn ghost small" disabled={busy} onClick={(e) => setPick(e.currentTarget.getBoundingClientRect())}>
+            Calendars
+          </button>
+          <button
+            className="btn ghost small"
+            title={hidden ? "Show events from your Google calendars" : "Hide events from your Google calendars (your tasks stay synced)"}
+            onClick={() => onHiddenChange(!hidden)}
+          >
+            {hidden ? "Show Google events" : "Hide Google events"}
+          </button>
+        </>
       ) : (
         <button
           className="btn ghost small"
