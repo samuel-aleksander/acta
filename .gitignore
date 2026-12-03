@@ -7,4 +7,4 @@ acta.config.json
 *.db
 vault/
 .DS_Store
-.claude/settings.local.json
+.claude/
