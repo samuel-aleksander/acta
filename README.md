@@ -189,3 +189,4 @@ npm start         # production build served by the API server on :4317
 3. ~~Two-way Google Calendar sync~~ (phase 3)
 4. Time metrics per project and task
 5. Phone access (same server on an always-on machine, over Tailscale)
+6. Github vault for backup + encryption
