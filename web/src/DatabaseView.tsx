@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { confirmDialog, notifyError } from "./dialogs.tsx";
-import { api, propName, type DatabaseInfo, type Filter, type FilterOp, type PageSummary, type ViewDef } from "./api.ts";
+import { api, propName, type DatabaseInfo, type Filter, type FilterOp, type PageRef, type PageSummary, type ViewDef } from "./api.ts";
 import { EmojiInput, goPage, PageLink, Popover, PropertyField, TYPE_ICONS, usePopover } from "./components.tsx";
 import { useLive, useLiveQuery } from "./live.tsx";
 import { AddPropertyMenu, PropertyMenu } from "./PropertyMenus.tsx";
@@ -46,6 +46,7 @@ export function DatabaseView({ dbId, viewIndex = 0, databases }: { dbId: string;
           onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
         />
       </div>
+      <PartOf db={db} />
       <div className="view-bar">
         <div className="tabs">
           {db.schema.views.map((v, i) => (
@@ -492,5 +493,67 @@ function FilterValue({ db, filter, onChange }: { db: DatabaseInfo; filter: Filte
       onBlur={() => onChange(def?.type === "number" ? Number(text) : text)}
       onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
     />
+  );
+}
+
+/** "Part of: Job search": the page (project) this whole database belongs to. */
+function PartOf({ db }: { db: DatabaseInfo }) {
+  const { bump } = useLive();
+  const pop = usePopover();
+  const [q, setQ] = useState("");
+  const { data: results } = useLiveQuery(() => (pop.anchor ? api.search(q) : Promise.resolve([] as PageRef[])), [q, !!pop.anchor]);
+  const { data: databases } = useLiveQuery(() => (pop.anchor ? api.databases() : Promise.resolve([] as DatabaseInfo[])), [!!pop.anchor]);
+  const save = async (partOf: string | null) => {
+    try {
+      await api.updateDatabase(db.id, { partOf });
+      bump();
+    } catch (e) {
+      notifyError((e as Error).message);
+    }
+    pop.close();
+    setQ("");
+  };
+  const label = (id: string) => databases?.find((d) => d.id === id)?.schema;
+  return (
+    <div className="part-of">
+      <span className="muted small">Part of</span>
+      {db.partOfPage ? (
+        <>
+          <PageLink page={db.partOfPage} />
+          <button className="btn ghost small" onClick={pop.open}>
+            Change
+          </button>
+        </>
+      ) : (
+        <button className="btn ghost small" onClick={pop.open}>
+          {db.schema.partOf ? `${db.schema.partOf} (missing) · change` : "Nothing · set a project"}
+        </button>
+      )}
+      {pop.anchor && (
+        <Popover anchor={pop.anchor} onClose={pop.close} width={320}>
+          <div className="pad">
+            <div className="small muted">Every page in {db.schema.name} belongs under this page, unless its own Parent says otherwise.</div>
+            <input autoFocus className="input" placeholder="Search a project or page…" value={q} onChange={(e) => setQ(e.target.value)} />
+          </div>
+          <div className="menu-list">
+            {(results ?? [])
+              .filter((r) => r.database !== db.id)
+              .map((r) => (
+                <div key={r.id} className="menu-item" onClick={() => save(r.title)}>
+                  <span className="page-link-icon">↗</span> {r.title}
+                  <span className="muted small check">
+                    {label(r.database)?.icon} {label(r.database)?.name ?? r.database}
+                  </span>
+                </div>
+              ))}
+            {db.schema.partOf && (
+              <div className="menu-item danger" onClick={() => save(null)}>
+                Remove (not part of anything)
+              </div>
+            )}
+          </div>
+        </Popover>
+      )}
+    </div>
   );
 }

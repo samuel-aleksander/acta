@@ -78,6 +78,8 @@ export function validateSchema(input: Partial<DatabaseSchema>, knownDatabases?: 
   const schema: DatabaseSchema = { name, properties, views: [] };
   if (input.icon) schema.icon = String(input.icon);
   if (input.template) schema.template = String(input.template);
+  const partOf = linkTarget(input.partOf);
+  if (partOf) schema.partOf = toLink(partOf);
   schema.views = (input.views ?? []).map((v) => validateView(v, schema));
   if (schema.views.length === 0) schema.views = [{ name: "Table", type: "table" }];
   return schema;

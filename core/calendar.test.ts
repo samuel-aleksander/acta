@@ -111,7 +111,34 @@ describe("calendar", () => {
   it("lets a Parent link to pages in any database and shows them back", () => {
     const acme = vault.resolvePage("Acme", "applications");
     assert.deepEqual(acme.backlinks["tasks.projects"].map((b) => b.title), ["Prepare for Acme technical interview"]);
+  });
+
+  it("puts every page of a database under the page it is part of", async () => {
+    assert.equal(vault.getDatabase("applications").partOfPage?.title, "Job Applications");
+    // A new company with no links at all still lands under Job Applications.
+    await vault.createPage("applications", { title: "Initech" }, "user");
+    const t = await vault.createPage("tasks", { title: "Research Initech", properties: { projects: ["Initech"], status: "open" } }, "user");
+    const item = vault.backlog().find((b) => b.id === t.id)!;
+    const project = vault.calendarSetup().groups.find((g) => g.title === "Job Applications")!;
+    assert.equal(item.color, project.color);
+    assert.deepEqual(vault.getPage(t.id).lineage.map((x) => x.title), ["Job Applications", "Initech"]);
+  });
+
+  it("lets a page's own links win over its database's", async () => {
+    await vault.addProperty("applications", { name: "Project", type: "relation", database: "projects" }, "user");
+    const acme = vault.resolvePage("Acme", "applications");
+    await vault.updatePage(acme.id, { properties: { project: ["Home Office"] } }, "user");
+    const item = vault.backlog().find((b) => b.title === "Prepare for Acme technical interview")!;
+    assert.equal(item.group?.title, "Home Office");
+    await vault.updatePage(acme.id, { properties: { project: null } }, "user");
+    assert.equal(vault.backlog().find((b) => b.title === "Prepare for Acme technical interview")!.group?.title, "Job Applications");
+  });
+
+  it("keeps the database link when the project is renamed", async () => {
     const project = vault.resolvePage("Job Applications", "projects");
-    assert.deepEqual(project.backlinks["applications.parent"].map((b) => b.title).sort(), ["Acme", "Globex"]);
+    await vault.updatePage(project.id, { title: "Job Search" }, "user");
+    assert.equal(vault.getDatabase("applications").schema.partOf, "[[Job Search]]");
+    assert.equal(vault.getDatabase("applications").partOfPage?.title, "Job Search");
+    await vault.updatePage(project.id, { title: "Job Applications" }, "user");
   });
 });

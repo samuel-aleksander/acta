@@ -11,6 +11,7 @@ const INSTRUCTIONS = `Acta is the user's personal workspace (a Notion-like app o
   multi_select takes a list; date is "YYYY-MM-DD" or "YYYY-MM-DDTHH:mm"; relation takes a list of
   page titles or ids from the target database.
 - Pages can be referenced by id or by exact title.
+- A whole database can be "part of" a project (database setting part_of): its pages inherit that project.
 - Layers: a page's Parent (a relation, often to "any database") can point to a project or to a page in a
   middle layer, e.g. Projects → Applications (companies) → Tasks. To add a layer, create a database with a
   relation "parent" to the layer above, and set tasks' Parent to its pages. Colors and project filters follow
@@ -87,6 +88,7 @@ function describeDatabase(vault: Vault, id: string) {
         },
       ]),
     ),
+    partOf: db.partOfPage?.title,
     computed: db.reverse.map((r) => ({ name: r.name, from: `${r.sourceDatabase}.${r.sourceProperty}` })),
     views: db.schema.views,
     template: db.schema.template,
@@ -138,10 +140,11 @@ export function createMcpServer(vault: Vault): McpServer {
         properties: z.record(z.string(), propertyDef).optional(),
         views: z.array(view).optional().describe("Defaults to one table view"),
         template: z.string().optional().describe("Markdown body for new pages"),
+        part_of: z.string().optional().describe("Title of the project (or page) this whole database is part of, e.g. a companies layer under 'Job search'"),
       },
     },
-    tool(async (a: { name: string; icon?: string; properties?: Record<string, PropertyDef>; views?: ViewDef[]; template?: string }) => {
-      const db = await vault.createDatabase(a, "claude");
+    tool(async (a: { name: string; icon?: string; properties?: Record<string, PropertyDef>; views?: ViewDef[]; template?: string; part_of?: string }) => {
+      const db = await vault.createDatabase({ ...a, partOf: a.part_of }, "claude");
       return describeDatabase(vault, db.id);
     }),
   );
@@ -150,11 +153,17 @@ export function createMcpServer(vault: Vault): McpServer {
     "update_database",
     {
       title: "Update database",
-      description: "Rename a database or change its icon or new-page template.",
-      inputSchema: { database: z.string(), name: z.string().optional(), icon: z.string().optional(), template: z.string().optional() },
+      description: "Rename a database, change its icon or new-page template, or set the project (page) the whole database is part of.",
+      inputSchema: {
+        database: z.string(),
+        name: z.string().optional(),
+        icon: z.string().optional(),
+        template: z.string().optional(),
+        part_of: z.string().optional().describe('Page title the whole database belongs under ("" to clear)'),
+      },
     },
-    tool(async (a: { database: string; name?: string; icon?: string; template?: string }) => {
-      await vault.updateDatabase(a.database, a, "claude");
+    tool(async (a: { database: string; name?: string; icon?: string; template?: string; part_of?: string }) => {
+      await vault.updateDatabase(a.database, { name: a.name, icon: a.icon, template: a.template, partOf: a.part_of === undefined ? undefined : a.part_of || null }, "claude");
       return describeDatabase(vault, a.database);
     }),
   );

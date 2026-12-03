@@ -31,8 +31,8 @@ const enc = encodeURIComponent;
 export const api = {
   databases: () => call<DatabaseInfo[]>("GET", "/databases"),
   database: (db: string) => call<DatabaseInfo>("GET", `/databases/${enc(db)}`),
-  createDatabase: (input: { name: string; icon?: string; properties?: Record<string, PropertyDef> }) => call<DatabaseInfo>("POST", "/databases", input),
-  updateDatabase: (db: string, patch: { name?: string; icon?: string | null }) => call<DatabaseInfo>("PATCH", `/databases/${enc(db)}`, patch),
+  createDatabase: (input: { name: string; icon?: string; partOf?: string; properties?: Record<string, PropertyDef> }) => call<DatabaseInfo>("POST", "/databases", input),
+  updateDatabase: (db: string, patch: { name?: string; icon?: string | null; partOf?: string | null }) => call<DatabaseInfo>("PATCH", `/databases/${enc(db)}`, patch),
   addProperty: (db: string, def: PropertyDef & { name: string }) => call<{ key: string }>("POST", `/databases/${enc(db)}/properties`, def),
   updateProperty: (db: string, key: string, patch: Partial<PropertyDef> & { key?: string }) =>
     call<{ key: string; pagesChanged: number }>("PATCH", `/databases/${enc(db)}/properties/${enc(key)}`, patch),

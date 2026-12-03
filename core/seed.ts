@@ -105,6 +105,8 @@ export async function seedDemo(vault: Vault): Promise<void> {
       name: "Applications",
       id: "applications",
       icon: "💼",
+      // The whole database belongs to the project: every company is under Job Applications.
+      partOf: "Job Applications",
       template: "## Role\n\n\n## Interview notes\n\n",
       properties: {
         stage: {
@@ -120,7 +122,6 @@ export async function seedDemo(vault: Vault): Promise<void> {
         },
         role: { name: "Role", type: "text" },
         link: { name: "Job posting", type: "url" },
-        parent: { name: "Parent", type: "relation", database: "projects", reverse: "Applications" },
       },
       views: [
         { name: "Pipeline", type: "board", groupBy: "stage" },
@@ -130,7 +131,7 @@ export async function seedDemo(vault: Vault): Promise<void> {
     "user",
   );
   for (const [title, stage, role] of [["Acme", "interviewing", "Product Engineer"], ["Globex", "applied", "Data Scientist"]] as const) {
-    await vault.createPage("applications", { title, properties: { stage, role, parent: ["Job Applications"] } }, "user");
+    await vault.createPage("applications", { title, properties: { stage, role } }, "user");
   }
   await vault.createPage("tasks", { title: "Prepare for Acme technical interview", properties: { status: "open", projects: ["Acme"], priority: "high", timeEstimate: 90 } }, "user");
   await vault.createPage("tasks", { title: "Follow up with Globex recruiter", properties: { status: "open", projects: ["Globex"], timeEstimate: 15 } }, "user");

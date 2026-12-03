@@ -83,6 +83,8 @@ export interface NewDatabaseInput {
   id?: string;
   icon?: string;
   template?: string;
+  /** Title of the page (e.g. a project) the whole database is part of. */
+  partOf?: string;
   properties?: Record<string, PropertyDef & { name?: string }>;
   views?: ViewDef[];
 }
@@ -395,7 +397,8 @@ export class Vault extends EventEmitter {
   private databaseInfo(db: DbRecord): DatabaseInfo {
     let pageCount = 0;
     for (const p of this.pages.values()) if (p.database === db.id) pageCount++;
-    return { id: db.id, schema: db.schema, reverse: this.reverseFor(db.id), pageCount };
+    const partOf = this.partOfPage(db);
+    return { id: db.id, schema: db.schema, reverse: this.reverseFor(db.id), pageCount, partOfPage: partOf ? this.ref(partOf) : undefined };
   }
 
   private findByTitle(dbId: string | undefined, title: string): PageRecord | undefined {
@@ -521,7 +524,7 @@ export class Vault extends EventEmitter {
         properties[key] = { ...def, name: def.name ?? (key === rawKey ? undefined : rawKey) };
       }
       const schema = validateSchema(
-        { name: input.name, icon: input.icon, template: input.template, properties, views: input.views },
+        { name: input.name, icon: input.icon, template: input.template, partOf: input.partOf, properties, views: input.views },
         known,
       );
       const db: DbRecord = { id, dir: join(this.root, ...id.split("/")), schema };
@@ -533,7 +536,11 @@ export class Vault extends EventEmitter {
     });
   }
 
-  updateDatabase(id: string, patch: { name?: string; icon?: string | null; template?: string | null }, actor: Actor): Promise<DatabaseInfo> {
+  updateDatabase(
+    id: string,
+    patch: { name?: string; icon?: string | null; template?: string | null; partOf?: string | null },
+    actor: Actor,
+  ): Promise<DatabaseInfo> {
     return this.run(actor, async () => {
       const db = this.requireDb(id);
       const next = { ...db.schema };
@@ -543,6 +550,13 @@ export class Vault extends EventEmitter {
       }
       if (patch.icon !== undefined) next.icon = patch.icon || undefined;
       if (patch.template !== undefined) next.template = patch.template || undefined;
+      if (patch.partOf !== undefined) {
+        const title = patch.partOf ? (linkTarget(patch.partOf) ?? "") : "";
+        const page = title ? (this.pages.get(title) ?? this.findByTitle(undefined, title)) : undefined;
+        if (title && !page) throw new ActaError(`No page "${title}" to make ${db.schema.name} part of.`, 404);
+        if (page && page.database === id) throw new ActaError("A database can't be part of one of its own pages.");
+        next.partOf = page ? toLink(page.title) : undefined;
+      }
       db.schema = next;
       await this.writeSchema(db);
       this.changed({ kind: "database", database: id, actor }, `Updated database "${next.name}"`);
@@ -781,6 +795,11 @@ export class Vault extends EventEmitter {
         p.file = file;
         p.title = title;
         await this.rewriteLinksEverywhere(oldTitle, title, p.id);
+        for (const other of this.dbs.values()) {
+          if (linkTarget(other.schema.partOf)?.toLowerCase() !== oldTitle.toLowerCase()) continue;
+          other.schema = { ...other.schema, partOf: toLink(title) };
+          await this.writeSchema(other);
+        }
         parts.push(`renamed from "${oldTitle}"`);
       }
       p.updated = now();
@@ -878,7 +897,15 @@ export class Vault extends EventEmitter {
         if (target && target.id !== p.id) out.push(target);
       }
     }
+    // Then the page the whole database is part of (e.g. companies → Job search).
+    const partOf = this.partOfPage(db);
+    if (partOf && partOf.id !== p.id && !out.includes(partOf)) out.push(partOf);
     return out;
+  }
+
+  private partOfPage(db: DbRecord): PageRecord | undefined {
+    const title = linkTarget(db.schema.partOf);
+    return title ? this.findByTitle(undefined, title) : undefined;
   }
 
   private ownColor(p: PageRecord): Color | undefined {

@@ -65,13 +65,13 @@ function NewDatabase({ anchor, onClose, databases }: { anchor: DOMRect; onClose:
   const { bump } = useLive();
   const [name, setName] = useState("");
   const [icon, setIcon] = useState("");
-  const [parent, setParent] = useState("");
+  const [partOf, setPartOf] = useState("");
+  const { data: setup } = useLiveQuery(() => api.calendarSetup(), []);
   const create = async () => {
     if (!name.trim()) return;
     try {
-      // A layer: each page in the new database belongs to a page in the parent database.
-      const properties = parent ? { parent: { name: "Parent", type: "relation" as const, database: parent, reverse: name.trim() } } : undefined;
-      const db = await api.createDatabase({ name: name.trim(), icon: icon.trim() || undefined, properties });
+      // A layer: the whole database is part of a project (e.g. companies → Job search).
+      const db = await api.createDatabase({ name: name.trim(), icon: icon.trim() || undefined, partOf: partOf || undefined });
       bump();
       onClose();
       go({ name: "db", db: db.id });
@@ -86,12 +86,12 @@ function NewDatabase({ anchor, onClose, databases }: { anchor: DOMRect; onClose:
           <input className="input emoji-input" placeholder="🗂️" value={icon} onChange={(e) => setIcon(e.target.value)} />
           <input autoFocus className="input" placeholder="Database name" value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && create()} />
         </div>
-        <label className="small muted">Each page belongs to</label>
-        <select className="input" value={parent} onChange={(e) => setParent(e.target.value)}>
+        <label className="small muted">Part of</label>
+        <select className="input" value={partOf} onChange={(e) => setPartOf(e.target.value)}>
           <option value="">Nothing (a top-level database)</option>
-          {databases.map((d) => (
-            <option key={d.id} value={d.id}>
-              a page in {d.schema.icon} {d.schema.name}
+          {(setup?.groups ?? []).map((g) => (
+            <option key={g.id} value={g.title}>
+              {g.title}
             </option>
           ))}
         </select>
@@ -99,7 +99,7 @@ function NewDatabase({ anchor, onClose, databases }: { anchor: DOMRect; onClose:
           Create database
         </button>
         <div className="hint">
-          A layer, e.g. Applications under Projects. Tasks whose Parent is one of its pages show up under the project on the calendar.
+          A layer, e.g. Companies as part of Job search. Its pages, and tasks whose Parent is one of them, show up under that project with its color.
         </div>
       </div>
     </Popover>

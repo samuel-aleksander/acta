@@ -96,6 +96,12 @@ export interface DatabaseSchema {
   icon?: string;
   /** Page body template for new pages. */
   template?: string;
+  /**
+   * The page this whole database is part of, e.g. "[[Job search]]" for a companies
+   * database. Its pages inherit that project (color, grouping) unless their own
+   * relations say otherwise.
+   */
+  partOf?: string;
   properties: Record<string, PropertyDef>;
   views: ViewDef[];
 }
@@ -111,6 +117,8 @@ export interface ReverseProperty {
 export interface DatabaseInfo {
   /** Folder path relative to the vault root, e.g. "tasks". */
   id: string;
+  /** The page from schema.partOf, if it exists. */
+  partOfPage?: PageRef;
   schema: DatabaseSchema;
   reverse: ReverseProperty[];
   pageCount: number;

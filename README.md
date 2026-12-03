@@ -64,10 +64,10 @@ Draft three headline options first.
 
 Projects can have layers in between, e.g. **Job Applications → Acme → "Prepare for the technical interview"**:
 
-1. Create a database for the layer (e.g. Applications) and choose **"Each page belongs to: a page in Projects"**. Each company gets its own page and properties (stage, role, notes), plus a list of its tasks.
+1. Create a database for the layer (e.g. Companies) and set **Part of: Job search** (in the New database form, or at the top of the database). Every page in it now belongs to Job search; nothing to fill in per page. Each company gets its own page and properties (stage, role, notes), plus a list of its tasks.
 2. Set a task's **Parent** to the company. Parent links to pages in *any* database, so a task can sit directly under a project, under a company, or even under another task (a sub-task).
 
-Acta follows the chain of parents up to the first page with a color (the project). The task gets that project's color on the calendar, shows as "Acme · Job Applications", and is included when you filter by the project or by Acme. You can add as many layers as you need.
+A page's own Parent wins over its database's "Part of", so a database shared across projects still works. Acta follows the chain (task → company → the company's database's project) up to the first page with a color. The task gets that project's color on the calendar, shows as "Acme · Job Applications", and is included when you filter by the project or by Acme. You can add as many layers as you need.
 
 ## Calendar
 
