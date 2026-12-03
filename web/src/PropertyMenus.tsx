@@ -1,7 +1,8 @@
 import { useState } from "react";
-import { api, propName, PROPERTY_TYPES, type DatabaseInfo, type PropertyType } from "./api.ts";
+import { confirmDialog, notifyError } from "./dialogs.tsx";
+import { ANY_DATABASE, api, propName, PROPERTY_TYPES, type DatabaseInfo, type PropertyType } from "./api.ts";
 import { Popover, TYPE_ICONS, TYPE_LABELS } from "./components.tsx";
-import { useLive } from "./live.tsx";
+import { useLive, useLiveQuery } from "./live.tsx";
 
 const toKey = (name: string) => {
   const words = name.replace(/[^A-Za-z0-9]+/g, " ").trim().split(" ").filter(Boolean);
@@ -13,12 +14,13 @@ const toKey = (name: string) => {
 export function PropertyMenu({ db, propKey, anchor, onClose, usedBy }: { db: DatabaseInfo; propKey: string; anchor: DOMRect; onClose: () => void; usedBy: number }) {
   const def = db.schema.properties[propKey];
   const { bump } = useLive();
+  const { data: databases } = useLiveQuery(() => api.databases(), []);
   const [name, setName] = useState(propName(propKey, def));
   const run = async (fn: () => Promise<unknown>) => {
     try {
       await fn();
     } catch (e) {
-      alert((e as Error).message);
+      notifyError((e as Error).message);
     }
     bump();
   };
@@ -50,15 +52,36 @@ export function PropertyMenu({ db, propKey, anchor, onClose, usedBy }: { db: Dat
           Stored as <code>{propKey}</code> in each page's frontmatter
         </div>
       </div>
+      {def.type === "relation" && (
+        <div className="pad">
+          <div className="small muted">Links to</div>
+          <select
+            className="input"
+            value={def.database}
+            onChange={async (e) => {
+              const next = e.target.value;
+              if (next !== ANY_DATABASE && usedBy > 0 && !(await confirmDialog("Existing links stay as they are; links to pages outside the new database will show as missing. Continue?"))) return;
+              void run(() => api.updateProperty(db.id, propKey, { database: next }));
+            }}
+          >
+            {(databases ?? []).map((d) => (
+              <option key={d.id} value={d.id}>
+                {d.schema.icon} {d.schema.name}
+              </option>
+            ))}
+            <option value={ANY_DATABASE}>Any database (a parent in any layer)</option>
+          </select>
+        </div>
+      )}
       <div className="menu-label">Type</div>
       <div className="menu-list">
         {PROPERTY_TYPES.filter((t) => t !== "relation" || def.type === "relation").map((t) => (
           <div
             key={t}
             className={`menu-item${t === def.type ? " active" : ""}`}
-            onClick={() => {
+            onClick={async () => {
               if (t === def.type) return;
-              if (usedBy > 0 && !confirm(`Change "${propName(propKey, def)}" to ${TYPE_LABELS[t]}? Values in ${usedBy} page(s) will be converted; values that can't convert are removed.`)) return;
+              if (usedBy > 0 && !(await confirmDialog(`Change "${propName(propKey, def)}" to ${TYPE_LABELS[t]}? Values in ${usedBy} page(s) will be converted; values that can't convert are removed.`, { confirmLabel: "Change type" }))) return;
               void run(() => api.updateProperty(db.id, propKey, { type: t }));
               onClose();
             }}
@@ -71,8 +94,8 @@ export function PropertyMenu({ db, propKey, anchor, onClose, usedBy }: { db: Dat
       <div className="menu-sep" />
       <div
         className="menu-item danger"
-        onClick={() => {
-          if (!confirm(`Delete property "${propName(propKey, def)}"? Its values are removed from ${usedBy} page(s). (Recoverable from the vault's git history.)`)) return;
+        onClick={async () => {
+          if (!(await confirmDialog(`Delete property "${propName(propKey, def)}"? Its values are removed from ${usedBy} page(s). (Recoverable from the vault's git history.)`, { confirmLabel: "Delete property", danger: true }))) return;
           void run(() => api.removeProperty(db.id, propKey));
           onClose();
         }}
@@ -101,7 +124,7 @@ export function AddPropertyMenu({ db, anchor, onClose, databases }: { db: Databa
       bump();
       onClose();
     } catch (e) {
-      alert((e as Error).message);
+      notifyError((e as Error).message);
     }
   };
   return (
@@ -124,6 +147,7 @@ export function AddPropertyMenu({ db, anchor, onClose, databases }: { db: Databa
                   {d.schema.icon} {d.schema.name}
                 </option>
               ))}
+              <option value={ANY_DATABASE}>Any database (a parent in any layer)</option>
             </select>
             <label className="small muted">Shown on the other side as</label>
             <input className="input" value={reverse} onChange={(e) => setReverse(e.target.value)} />

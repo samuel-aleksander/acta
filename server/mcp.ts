@@ -11,6 +11,12 @@ const INSTRUCTIONS = `Acta is the user's personal workspace (a Notion-like app o
   multi_select takes a list; date is "YYYY-MM-DD" or "YYYY-MM-DDTHH:mm"; relation takes a list of
   page titles or ids from the target database.
 - Pages can be referenced by id or by exact title.
+- Layers: a page's Parent (a relation, often to "any database") can point to a project or to a page in a
+  middle layer, e.g. Projects → Applications (companies) → Tasks. To add a layer, create a database with a
+  relation "parent" to the layer above, and set tasks' Parent to its pages. Colors and project filters follow
+  the chain up to the first page with a color (the project).
+- Calendar: tasks are scheduled as time blocks (local times "YYYY-MM-DDTHH:mm") stored on the task.
+  Events take the color of the task's project. Use get_calendar before scheduling to avoid overlaps.
 - Deleting a page moves it to the vault's trash. Every change is committed to git as "Claude".
 - Changes that rewrite many pages (changing a property's type or key, removing a property) first
   return a dry run; repeat the call with confirm: true after the user agrees.`;
@@ -337,6 +343,136 @@ export function createMcpServer(vault: Vault): McpServer {
       const r = await vault.deletePage(page.id, "claude");
       return { deleted: page.title, ...r };
     }),
+  );
+
+
+  // ---------------------------------------------------------------- calendar
+
+  const dayStart = (s: string) => (s.length === 10 ? `${s}T00:00` : s);
+  const dayEnd = (s: string) => (s.length === 10 ? `${s}T23:59` : s);
+  const addMinutes = (start: string, minutes: number) => {
+    const d = new Date(start);
+    d.setMinutes(d.getMinutes() + minutes);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  };
+  // A project, or any page in a layer under one (e.g. a company).
+  const resolveGroup = (project?: string) => {
+    if (!project) return undefined;
+    const g = vault.calendarSetup().groups.find((x) => x.id === project || x.title.toLowerCase() === project.toLowerCase());
+    return g ? g.id : vault.resolvePage(project).id;
+  };
+  // "Job Applications › Acme": from the project down to the direct parent.
+  const under = (x: { group?: { title: string }; path: { title: string }[] }) => [x.group?.title, ...x.path.map((p) => p.title)].filter(Boolean).join(" › ") || undefined;
+  const when = z.string().describe('Local time "YYYY-MM-DDTHH:mm"');
+
+  server.registerTool(
+    "get_calendar",
+    {
+      title: "Get calendar",
+      description: "Time blocks between two dates (inclusive), optionally for one project.",
+      inputSchema: {
+        from: z.string().describe('"YYYY-MM-DD" or "YYYY-MM-DDTHH:mm"'),
+        to: z.string().describe('"YYYY-MM-DD" (whole day) or "YYYY-MM-DDTHH:mm"'),
+        project: z.string().optional().describe("Project (or a layer page under one, e.g. a company): title or id"),
+      },
+    },
+    tool((a: { from: string; to: string; project?: string }) =>
+      vault.calendarEvents({ from: dayStart(a.from), to: dayEnd(a.to), group: resolveGroup(a.project) }).map((e) => ({
+        task: e.title,
+        pageId: e.pageId,
+        blockId: e.block.id,
+        start: e.block.start,
+        end: e.block.end,
+        project: e.group?.title,
+        under: under(e),
+        color: e.color,
+        done: e.done,
+      })),
+    ),
+  );
+
+  server.registerTool(
+    "get_backlog",
+    {
+      title: "Get backlog",
+      description: "Open tasks that can be scheduled, with due dates, estimates and how many minutes are already blocked ahead.",
+      inputSchema: { project: z.string().optional() },
+    },
+    tool((a: { project?: string }) =>
+      vault.backlog({ group: resolveGroup(a.project) }).map((b) => ({
+        task: b.title,
+        pageId: b.id,
+        project: b.group?.title,
+        under: under(b),
+        due: b.due,
+        estimateMinutes: b.estimateMinutes,
+        scheduledMinutes: b.scheduledMinutes,
+      })),
+    ),
+  );
+
+  server.registerTool(
+    "schedule_task",
+    {
+      title: "Schedule task",
+      description: "Put a task on the calendar as a time block. Give end, or duration_minutes (defaults to the task's estimate, else 60).",
+      inputSchema: {
+        page: pageRef,
+        database: z.string().optional(),
+        start: when,
+        end: when.optional(),
+        duration_minutes: z.number().int().positive().max(24 * 60).optional(),
+      },
+    },
+    tool(async (a: { page: string; database?: string; start: string; end?: string; duration_minutes?: number }) => {
+      const page = vault.resolvePage(a.page, a.database);
+      const estimate = vault.backlog({ includeDone: true }).find((b) => b.id === page.id)?.estimateMinutes;
+      const end = a.end ?? addMinutes(a.start, a.duration_minutes ?? estimate ?? 60);
+      const r = await vault.scheduleBlock(page.id, { start: a.start, end }, "claude");
+      return { scheduled: page.title, blockId: r.block.id, start: r.block.start, end: r.block.end };
+    }),
+  );
+
+  server.registerTool(
+    "move_time_block",
+    {
+      title: "Move time block",
+      description: "Move or resize a time block (keeps its length if only start is given).",
+      inputSchema: { page: pageRef, database: z.string().optional(), block_id: z.string(), start: when, end: when.optional() },
+    },
+    tool(async (a: { page: string; database?: string; block_id: string; start: string; end?: string }) => {
+      const page = vault.resolvePage(a.page, a.database);
+      const current = vault.calendarEvents({ from: "0000", to: "9999" }).find((e) => e.pageId === page.id && e.block.id === a.block_id);
+      if (!current) throw new ActaError(`Time block "${a.block_id}" not found on "${page.title}".`);
+      const length = (new Date(current.block.end).getTime() - new Date(current.block.start).getTime()) / 60_000;
+      const r = await vault.moveBlock(page.id, a.block_id, { start: a.start, end: a.end ?? addMinutes(a.start, length) }, "claude");
+      return { moved: page.title, start: r.block.start, end: r.block.end };
+    }),
+  );
+
+  server.registerTool(
+    "remove_time_block",
+    {
+      title: "Remove time block",
+      description: "Take a time block off the calendar (the task itself stays).",
+      inputSchema: { page: pageRef, database: z.string().optional(), block_id: z.string() },
+    },
+    tool(async (a: { page: string; database?: string; block_id: string }) => {
+      const page = vault.resolvePage(a.page, a.database);
+      await vault.removeBlock(page.id, a.block_id, "claude");
+      return { removed: a.block_id, from: page.title };
+    }),
+  );
+
+  server.registerTool(
+    "setup_calendar",
+    {
+      title: "Set up calendar",
+      description: "Enable scheduling for a database (adds a time blocks property, and a color to the database it relates to, e.g. Projects).",
+      inputSchema: { database: z.string() },
+    },
+    tool((a: { database: string }) => vault.setupCalendar(a.database, "claude")),
   );
 
   server.registerTool(

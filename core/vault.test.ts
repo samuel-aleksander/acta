@@ -26,7 +26,7 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 describe("vault", () => {
   it("seeds projects and tasks as markdown files with frontmatter", async () => {
     const dbs = vault.listDatabases().map((d) => d.id);
-    assert.deepEqual(dbs, ["projects", "tasks"]);
+    assert.deepEqual(dbs, ["applications", "projects", "tasks"]);
     const text = await readFile(join(dir, "tasks", "Write landing page copy.md"), "utf8");
     assert.match(text, /^---\nid: /);
     assert.match(text, /projects:\n  - "\[\[Website Redesign\]\]"/);

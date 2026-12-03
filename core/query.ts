@@ -60,6 +60,7 @@ function sortKey(page: PageSummary, property: string, schema: DatabaseSchema): s
     const idx = def.options?.findIndex((o) => o.value === v) ?? -1;
     return idx >= 0 ? idx : 999;
   }
+  if (def?.type === "time_blocks") return Array.isArray(v) && v[0] ? String((v[0] as { start?: string }).start ?? "") : null;
   if (typeof v === "number") return v;
   if (typeof v === "boolean") return v ? 1 : 0;
   if (Array.isArray(v)) return v.map(String).join(", ").toLowerCase();

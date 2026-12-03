@@ -18,6 +18,8 @@ import {
 import { applyQuery } from "./query.ts";
 import {
   ActaError,
+  isColor,
+  normalizeBlocks,
   RESERVED_KEYS,
   coerceValue,
   collectOptionValues,
@@ -28,8 +30,14 @@ import {
   validateSchema,
   validateView,
 } from "./schema.ts";
+import { ANY_DATABASE } from "./types.ts";
 import type {
   Actor,
+  BacklogItem,
+  CalendarEvent,
+  CalendarSetup,
+  Color,
+  TimeBlock,
   ChangeEvent,
   DatabaseInfo,
   DatabaseSchema,
@@ -361,7 +369,7 @@ export class Vault extends EventEmitter {
     const out: ReverseProperty[] = [];
     for (const db of this.dbs.values()) {
       for (const [key, def] of Object.entries(db.schema.properties)) {
-        if (def.type === "relation" && def.database === dbId) {
+        if (def.type === "relation" && (def.database === dbId || def.database === ANY_DATABASE)) {
           out.push({
             key: `${db.id}.${key}`,
             name: def.reverse || db.schema.name,
@@ -419,8 +427,8 @@ export class Vault extends EventEmitter {
           .map((x) => linkTarget(x))
           .filter((t): t is string => !!t)
           .map((title) => {
-            const target = this.findByTitle(def.database, title);
-            return target ? this.ref(target) : { id: "", database: def.database ?? "", title };
+            const target = this.findByTitle(scope(def.database), title);
+            return target ? this.ref(target) : { id: "", database: scope(def.database) ?? "", title };
           });
       }
     }
@@ -470,7 +478,9 @@ export class Vault extends EventEmitter {
 
   getPage(id: string): Page {
     const p = this.requirePage(id);
-    return { ...this.summarize(p), body: p.body, path: relative(this.root, p.file).split(sep).join("/") };
+    const where = this.colorOf(p);
+    const lineage = where.group && where.group.id !== p.id ? [where.group, ...where.path] : [];
+    return { ...this.summarize(p), body: p.body, path: relative(this.root, p.file).split(sep).join("/"), lineage };
   }
 
   /** Find a page by id, or by title (optionally within a database). */
@@ -692,7 +702,7 @@ export class Vault extends EventEmitter {
       }
       if (value !== undefined && def.type === "relation") {
         value = (value as string[]).map((t) => {
-          const target = this.pages.get(t) ?? this.findByTitle(def.database, t);
+          const target = this.pages.get(t) ?? this.findByTitle(scope(def.database), t);
           return toLink(target ? target.title : t);
         });
       }
@@ -722,6 +732,9 @@ export class Vault extends EventEmitter {
       const data: Record<string, unknown> = { id: newId() };
       if (input.icon) data.icon = input.icon;
       await this.applyProperties(db, data, input.properties ?? {});
+      // Give each new page (e.g. project) its own calendar color unless one was set.
+      const colorKey = this.colorKey(db);
+      if (colorKey && data[colorKey] === undefined) data[colorKey] = this.leastUsedColor(db, colorKey);
       data.dateCreated = stamp;
       data.dateModified = stamp;
       const rec: PageRecord = {
@@ -822,9 +835,272 @@ export class Vault extends EventEmitter {
     });
   }
 
+
+  // ---------------------------------------------------------------- calendar
+
+  private colorKey(db: DbRecord): string | undefined {
+    return Object.entries(db.schema.properties).find(([, d]) => d.type === "color")?.[0];
+  }
+
+  private blocksKey(db: DbRecord): string | undefined {
+    return Object.entries(db.schema.properties).find(([, d]) => d.type === "time_blocks")?.[0];
+  }
+
+  private leastUsedColor(db: DbRecord, key: string): Color {
+    const counts = new Map<Color, number>(COLOR_CYCLE.map((c) => [c, 0]));
+    for (const p of this.pages.values()) {
+      const c = p.database === db.id ? p.data[key] : undefined;
+      if (isColor(c) && counts.has(c)) counts.set(c, counts.get(c)! + 1);
+    }
+    return [...counts.entries()].sort((a, b) => a[1] - b[1])[0][0];
+  }
+
+  private blocksOf(p: PageRecord, key: string): TimeBlock[] {
+    const v = p.data[key];
+    if (!Array.isArray(v)) return [];
+    return v.filter((b): b is TimeBlock => !!b && typeof b === "object" && typeof b.start === "string" && typeof b.end === "string" && b.end > b.start);
+  }
+
+  /** Pages a page links to through its relations; relations to colored databases (projects) first. */
+  private relatedPages(p: PageRecord): PageRecord[] {
+    const db = this.dbs.get(p.database);
+    if (!db) return [];
+    const rank = (d: PropertyDef) => (this.colorKeyOf(d.database) ? 0 : d.database === ANY_DATABASE ? 1 : 2);
+    const relations = Object.entries(db.schema.properties)
+      .filter(([, d]) => d.type === "relation")
+      .sort(([, a], [, b]) => rank(a) - rank(b));
+    const out: PageRecord[] = [];
+    for (const [key, def] of relations) {
+      const v = p.data[key];
+      for (const x of Array.isArray(v) ? v : v ? [v] : []) {
+        const t = linkTarget(x);
+        const target = t ? this.findByTitle(scope(def.database), t) : undefined;
+        if (target && target.id !== p.id) out.push(target);
+      }
+    }
+    return out;
+  }
+
+  private ownColor(p: PageRecord): Color | undefined {
+    const ck = this.colorKeyOf(p.database);
+    const c = ck ? p.data[ck] : undefined;
+    return isColor(c) ? c : undefined;
+  }
+
+  /**
+   * Where a page sits: walks up its relations (task → Acme → Job applications…) to the
+   * first page with a color. That page is its group (project) and gives the calendar color;
+   * the pages in between are its path (layers).
+   */
+  private colorOf(p: PageRecord): { color: Color; group?: PageRef; path: PageRef[] } {
+    const own = this.ownColor(p);
+    if (own) return { color: own, path: [] };
+    const climb = (page: PageRecord, seen: Set<string>, depth: number): PageRecord[] | null => {
+      if (this.ownColor(page)) return [page];
+      if (depth >= 8) return null;
+      for (const next of this.relatedPages(page)) {
+        if (seen.has(next.id)) continue;
+        seen.add(next.id);
+        const chain = climb(next, seen, depth + 1);
+        if (chain) return [page, ...chain];
+      }
+      return null;
+    };
+    const chain = climb(p, new Set([p.id]), 0);
+    if (chain) {
+      const group = chain[chain.length - 1];
+      return { color: this.ownColor(group)!, group: this.ref(group), path: chain.slice(1, -1).map((x) => this.ref(x)).reverse() };
+    }
+    // No colored ancestor: group by the first linked page, in gray.
+    const first = this.relatedPages(p)[0];
+    return { color: "gray", group: first ? this.ref(first) : undefined, path: [] };
+  }
+
+  private inGroup(p: PageRecord, where: { group?: PageRef; path: PageRef[] }, filter?: string): boolean {
+    if (!filter) return true;
+    return p.id === filter || where.group?.id === filter || where.path.some((x) => x.id === filter);
+  }
+
+  private colorKeyOf(dbId?: string): string | undefined {
+    const db = dbId ? this.dbs.get(dbId) : undefined;
+    return db ? this.colorKey(db) : undefined;
+  }
+
+  /** Done = the last option of a status property, or a value that says so. */
+  private isDone(p: PageRecord): boolean {
+    const db = this.dbs.get(p.database);
+    for (const [key, def] of Object.entries(db?.schema.properties ?? {})) {
+      if (def.type !== "status") continue;
+      const v = p.data[key];
+      if (typeof v !== "string") return false;
+      const last = def.options?.[def.options.length - 1]?.value;
+      return v === last || ["done", "completed", "complete", "cancelled", "canceled"].includes(v.toLowerCase());
+    }
+    return false;
+  }
+
+  calendarSetup(): CalendarSetup {
+    const sources = [...this.dbs.values()].flatMap((db) => {
+      const key = this.blocksKey(db);
+      return key ? [{ database: db.id, property: key, name: db.schema.name }] : [];
+    });
+    const groups = [...this.pages.values()]
+      .flatMap((p) => {
+        const ck = this.colorKeyOf(p.database);
+        if (!ck) return [];
+        const c = p.data[ck];
+        return [{ ...this.ref(p), color: isColor(c) ? c : ("gray" as Color) }];
+      })
+      .sort((a, b) => a.title.localeCompare(b.title));
+    return { sources, groups };
+  }
+
+  /** Time blocks overlapping [from, to), optionally only for one group (project). */
+  calendarEvents(range: { from: string; to: string; group?: string }): CalendarEvent[] {
+    const out: CalendarEvent[] = [];
+    for (const db of this.dbs.values()) {
+      const key = this.blocksKey(db);
+      if (!key) continue;
+      for (const p of this.pages.values()) {
+        if (p.database !== db.id) continue;
+        const blocks = this.blocksOf(p, key).filter((b) => b.end > range.from && b.start < range.to);
+        if (!blocks.length) continue;
+        const where = this.colorOf(p);
+        if (!this.inGroup(p, where, range.group)) continue;
+        const done = this.isDone(p);
+        for (const block of blocks) out.push({ pageId: p.id, database: p.database, title: p.title, block, ...where, done });
+      }
+    }
+    return out.sort((a, b) => a.block.start.localeCompare(b.block.start));
+  }
+
+  /** Open pages that can be scheduled, with how much time is already blocked ahead. */
+  backlog(opts: { group?: string; includeDone?: boolean } = {}): BacklogItem[] {
+    const nowStamp = localStamp().slice(0, 16);
+    const out: BacklogItem[] = [];
+    for (const db of this.dbs.values()) {
+      const key = this.blocksKey(db);
+      if (!key) continue;
+      const props = Object.entries(db.schema.properties);
+      const dueKey = props.find(([k, d]) => d.type === "date" && k === "due")?.[0] ?? props.find(([, d]) => d.type === "date")?.[0];
+      const estKey = props.find(([, d]) => d.type === "number" && d.unit === "min")?.[0];
+      for (const p of this.pages.values()) {
+        if (p.database !== db.id || (!opts.includeDone && this.isDone(p))) continue;
+        const where = this.colorOf(p);
+        if (!this.inGroup(p, where, opts.group)) continue;
+        const scheduledMinutes = this.blocksOf(p, key)
+          .filter((b) => b.end > nowStamp)
+          .reduce((sum, b) => sum + minutesBetween(b.start > nowStamp ? b.start : nowStamp, b.end), 0);
+        const due = dueKey && typeof p.data[dueKey] === "string" ? (p.data[dueKey] as string) : undefined;
+        const est = estKey && typeof p.data[estKey] === "number" ? (p.data[estKey] as number) : undefined;
+        out.push({ ...this.ref(p), ...where, due, estimateMinutes: est, scheduledMinutes });
+      }
+    }
+    return out.sort((a, b) => (a.due ?? "9999").localeCompare(b.due ?? "9999") || a.title.localeCompare(b.title));
+  }
+
+  private requireBlocks(p: PageRecord): { db: DbRecord; key: string } {
+    const db = this.requireDb(p.database);
+    const key = this.blocksKey(db);
+    if (!key) throw new ActaError(`${db.schema.name} has no time blocks property. Set up the calendar for it first.`);
+    return { db, key };
+  }
+
+  private async writeBlocks(p: PageRecord, key: string, blocks: TimeBlock[]): Promise<void> {
+    if (blocks.length) p.data[key] = blocks;
+    else delete p.data[key];
+    p.updated = now();
+    p.data.dateModified = p.updated;
+    await this.writePage(p);
+  }
+
+  scheduleBlock(pageId: string, time: { start: string; end: string }, actor: Actor): Promise<{ page: PageSummary; block: TimeBlock }> {
+    return this.run(actor, async () => {
+      const p = this.requirePage(pageId);
+      const { key } = this.requireBlocks(p);
+      const [block] = normalizeBlocks(key, [time]);
+      await this.writeBlocks(p, key, normalizeBlocks(key, [...this.blocksOf(p, key), block]));
+      this.changed({ kind: "page", database: p.database, page: p.id, actor }, `Scheduled "${p.title}" ${describeRange(block)}`);
+      return { page: this.summarize(p), block };
+    });
+  }
+
+  moveBlock(pageId: string, blockId: string, time: { start: string; end: string }, actor: Actor): Promise<{ page: PageSummary; block: TimeBlock }> {
+    return this.run(actor, async () => {
+      const p = this.requirePage(pageId);
+      const { key } = this.requireBlocks(p);
+      const blocks = this.blocksOf(p, key);
+      if (!blocks.some((b) => b.id === blockId)) throw new ActaError(`Time block "${blockId}" not found on "${p.title}".`, 404);
+      const [block] = normalizeBlocks(key, [{ id: blockId, ...time }]);
+      await this.writeBlocks(p, key, normalizeBlocks(key, blocks.map((b) => (b.id === blockId ? block : b))));
+      this.changed({ kind: "page", database: p.database, page: p.id, actor }, `Rescheduled "${p.title}" ${describeRange(block)}`);
+      return { page: this.summarize(p), block };
+    });
+  }
+
+  removeBlock(pageId: string, blockId: string, actor: Actor): Promise<{ page: PageSummary }> {
+    return this.run(actor, async () => {
+      const p = this.requirePage(pageId);
+      const { key } = this.requireBlocks(p);
+      const blocks = this.blocksOf(p, key);
+      const gone = blocks.find((b) => b.id === blockId);
+      if (!gone) throw new ActaError(`Time block "${blockId}" not found on "${p.title}".`, 404);
+      await this.writeBlocks(p, key, blocks.filter((b) => b.id !== blockId));
+      this.changed({ kind: "page", database: p.database, page: p.id, actor }, `Unscheduled "${p.title}" ${describeRange(gone)}`);
+      return { page: this.summarize(p) };
+    });
+  }
+
+  /**
+   * Turn on the calendar for a database (e.g. Tasks): adds a time blocks property, and a
+   * color property to the database it relates to (e.g. Projects), giving each page a color.
+   */
+  setupCalendar(dbId: string, actor: Actor): Promise<CalendarSetup> {
+    return this.run(actor, async () => {
+      const db = this.requireDb(dbId);
+      if (!this.blocksKey(db)) {
+        const key = "timeBlocks" in db.schema.properties ? "scheduledBlocks" : "timeBlocks";
+        db.schema = { ...db.schema, properties: { ...db.schema.properties, [key]: { name: "Time blocks", type: "time_blocks" } } };
+        await this.writeSchema(db);
+      }
+      const rel = Object.values(db.schema.properties).find((d) => d.type === "relation" && d.database && d.database !== dbId);
+      // A Parent that links anywhere: color the Projects database (or the first other one).
+      const targetId = rel?.database === ANY_DATABASE ? (this.dbs.has("projects") ? "projects" : [...this.dbs.keys()].find((k) => k !== dbId)) : rel?.database;
+      const target = targetId ? this.dbs.get(targetId) : undefined;
+      if (target && !this.colorKey(target)) {
+        const key = "color" in target.schema.properties ? "calendarColor" : "color";
+        target.schema = { ...target.schema, properties: { ...target.schema.properties, [key]: { name: "Color", type: "color" } } };
+        await this.writeSchema(target);
+        const pages = [...this.pages.values()].filter((p) => p.database === target.id).sort((a, b) => a.created.localeCompare(b.created));
+        pages.forEach((p, i) => (p.data[key] = COLOR_CYCLE[i % COLOR_CYCLE.length]));
+        for (const p of pages) await this.writePage(p);
+      }
+      this.changed({ kind: "database", database: dbId, actor }, `Set up the calendar for ${db.schema.name}`);
+      return this.calendarSetup();
+    });
+  }
+
   history(limit?: number) {
     return this.git.log(limit);
   }
+}
+
+/** A relation's search scope: undefined means every database. */
+function scope(database?: string): string | undefined {
+  return database === ANY_DATABASE ? undefined : database;
+}
+
+/** Calendar colors in the order new projects get them (gray is the "no color" color). */
+const COLOR_CYCLE: Color[] = ["blue", "green", "orange", "purple", "pink", "yellow", "red", "brown"];
+
+function minutesBetween(a: string, b: string): number {
+  return Math.max(0, Math.round((new Date(b).getTime() - new Date(a).getTime()) / 60_000));
+}
+
+function describeRange(b: TimeBlock): string {
+  const [d1, t1] = b.start.split("T");
+  const [d2, t2] = b.end.split("T");
+  return d1 === d2 ? `on ${d1} ${t1}–${t2}` : `from ${d1} ${t1} to ${d2} ${t2}`;
 }
 
 function renameInView(v: ViewDef, from: string, to: string): ViewDef {

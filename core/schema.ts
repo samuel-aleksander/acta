@@ -9,6 +9,8 @@ import {
   type ViewDef,
 } from "./types.ts";
 import { linkTarget, toLink } from "./markdown.ts";
+import { newId } from "./ids.ts";
+import { ANY_DATABASE, type TimeBlock } from "./types.ts";
 
 /** Frontmatter keys managed by Acta itself; never usable as property keys. */
 export const RESERVED_KEYS = new Set(["id", "icon", "title", "dateCreated", "dateModified"]);
@@ -55,7 +57,7 @@ export function validateProperty(key: string, def: PropertyDef, knownDatabases?:
   }
   if (def.type === "relation") {
     if (!def.database) throw new ActaError(`Relation "${key}" needs a target database.`);
-    if (knownDatabases && !knownDatabases.has(def.database)) {
+    if (knownDatabases && def.database !== ANY_DATABASE && !knownDatabases.has(def.database)) {
       throw new ActaError(`Relation "${key}" points to unknown database "${def.database}".`);
     }
     out.database = def.database;
@@ -101,6 +103,30 @@ export function validateView(v: ViewDef, schema: DatabaseSchema): ViewDef {
 // ---------- values ----------
 
 const DATE = /^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2})?)?$/;
+const DATETIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/;
+
+/** Validate and normalize a list of time blocks (ids assigned, minute precision, sorted). */
+export function normalizeBlocks(key: string, value: unknown): TimeBlock[] {
+  const list = Array.isArray(value) ? value : [value];
+  const out: TimeBlock[] = [];
+  for (const raw of list) {
+    if (!raw || typeof raw !== "object") throw new ActaError(`"${key}" items need start and end.`);
+    const b = raw as Partial<TimeBlock>;
+    const start = String(b.start ?? "").trim();
+    const end = String(b.end ?? "").trim();
+    if (!DATETIME.test(start) || !DATETIME.test(end)) {
+      throw new ActaError(`"${key}" times must look like 2026-12-31T14:30 (local time).`);
+    }
+    const block = { id: b.id ? String(b.id) : newId(), start: start.slice(0, 16), end: end.slice(0, 16) };
+    if (block.end <= block.start) throw new ActaError(`A time block must end after it starts (${block.start} – ${block.end}).`);
+    out.push(block);
+  }
+  return out.sort((a, b) => a.start.localeCompare(b.start));
+}
+
+export function isColor(v: unknown): v is Color {
+  return typeof v === "string" && (COLORS as readonly string[]).includes(v);
+}
 
 function asStringList(value: unknown): string[] {
   if (value === undefined || value === null || value === "") return [];
@@ -148,12 +174,32 @@ export function coerceValue(key: string, def: PropertyDef, value: unknown): unkn
       const titles = raw.map((v) => linkTarget(v)).filter((t): t is string => !!t);
       return titles.length ? [...new Set(titles)] : undefined;
     }
+    case "color": {
+      const c = String(value).trim().toLowerCase();
+      if (!isColor(c)) throw new ActaError(`"${key}" must be one of: ${COLORS.join(", ")}.`);
+      return c;
+    }
+    case "time_blocks": {
+      const blocks = normalizeBlocks(key, value);
+      return blocks.length ? blocks : undefined;
+    }
   }
 }
 
 /** Best-effort conversion of a stored value when a property changes type. */
 export function convertValue(value: unknown, from: PropertyDef, to: PropertyDef): unknown {
   if (value === undefined || value === null || value === "") return undefined;
+  if (from.type === "time_blocks") {
+    // Blocks only make sense as blocks; keep a readable trace when converting to text.
+    if (to.type === "time_blocks") return value;
+    if (to.type !== "text" || !Array.isArray(value)) return undefined;
+    return (value as TimeBlock[]).map((b) => `${b.start} – ${b.end}`).join(", ") || undefined;
+  }
+  if (to.type === "time_blocks") return undefined;
+  if (to.type === "color") {
+    const c = String(Array.isArray(value) ? value[0] : value).toLowerCase();
+    return isColor(c) ? c : undefined;
+  }
   const asText = (): string => {
     if (Array.isArray(value)) return value.map((v) => (from.type === "relation" ? linkTarget(v) : String(v))).join(", ");
     if (from.type === "relation") return linkTarget(value) ?? "";

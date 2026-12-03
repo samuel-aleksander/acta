@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { confirmDialog, notifyError } from "./dialogs.tsx";
 import { api, propName, type DatabaseInfo, type Filter, type FilterOp, type PageSummary, type ViewDef } from "./api.ts";
 import { EmojiInput, goPage, PageLink, Popover, PropertyField, TYPE_ICONS, usePopover } from "./components.tsx";
 import { useLive, useLiveQuery } from "./live.tsx";
@@ -26,7 +27,7 @@ export function DatabaseView({ dbId, viewIndex = 0, databases }: { dbId: string;
       bump();
       return page;
     } catch (e) {
-      alert((e as Error).message);
+      notifyError((e as Error).message);
     }
   };
 
@@ -203,7 +204,7 @@ function BoardView({
     try {
       await api.updatePage(pageId, { properties: { [groupKey]: value || null } });
     } catch (e) {
-      alert((e as Error).message);
+      notifyError((e as Error).message);
     }
     bump();
   };
@@ -294,7 +295,7 @@ function AddViewMenu({ db, anchor, onClose }: { db: DatabaseInfo; anchor: DOMRec
       go({ name: "db", db: db.id, view: views.length - 1 });
       onClose();
     } catch (e) {
-      alert((e as Error).message);
+      notifyError((e as Error).message);
     }
   };
   return (
@@ -336,7 +337,7 @@ function ViewSettings({ db, viewIndex, anchor, onClose }: { db: DatabaseInfo; vi
     try {
       await api.setViews(db.id, views);
     } catch (e) {
-      alert((e as Error).message);
+      notifyError((e as Error).message);
     }
     bump();
   };
@@ -444,8 +445,8 @@ function ViewSettings({ db, viewIndex, anchor, onClose }: { db: DatabaseInfo; vi
         <button
           className="btn ghost small danger"
           disabled={db.schema.views.length <= 1}
-          onClick={() => {
-            if (confirm(`Delete view "${view.name}"? Pages are not affected.`)) {
+          onClick={async () => {
+            if (await confirmDialog(`Delete the view "${view.name}"? Pages are not affected.`, { confirmLabel: "Delete view", danger: true })) {
               void save(null);
               go({ name: "db", db: db.id });
               onClose();

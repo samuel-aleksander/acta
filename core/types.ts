@@ -10,8 +10,13 @@ export const PROPERTY_TYPES = [
   "checkbox",
   "url",
   "relation",
+  "color",
+  "time_blocks",
 ] as const;
 export type PropertyType = (typeof PROPERTY_TYPES)[number];
+
+/** Relation target meaning "a page in any database", used for Parent links between layers. */
+export const ANY_DATABASE = "*";
 
 export const COLORS = [
   "gray",
@@ -40,7 +45,7 @@ export interface PropertyDef {
   type: PropertyType;
   /** select / multi_select / status */
   options?: SelectOption[];
-  /** relation: id of the target database */
+  /** relation: id of the target database, or "*" to link pages in any database (e.g. a Parent) */
   database?: string;
   /** relation: label of the computed reverse property shown on the target database */
   reverse?: string;
@@ -131,6 +136,46 @@ export interface PageSummary extends PageRef {
 export interface Page extends PageSummary {
   body: string;
   path: string;
+  /** Ancestors from the top (e.g. project) down to the direct parent, for breadcrumbs. */
+  lineage: PageRef[];
+}
+
+/** A planned block of time for a page (task) on the calendar. Times are local, "YYYY-MM-DDTHH:mm". */
+export interface TimeBlock {
+  id: string;
+  start: string;
+  end: string;
+}
+
+export interface CalendarEvent {
+  pageId: string;
+  database: string;
+  title: string;
+  block: TimeBlock;
+  color: Color;
+  /** The page that gives this event its color, e.g. the task's project. */
+  group?: PageRef;
+  /** Layers between the page and its group, top first, e.g. [Acme] for Job applications → Acme → task. */
+  path: PageRef[];
+  done: boolean;
+}
+
+export interface BacklogItem extends PageRef {
+  color: Color;
+  group?: PageRef;
+  path: PageRef[];
+  due?: string;
+  /** Default length when dropped on the calendar (from a number property with unit "min"). */
+  estimateMinutes?: number;
+  /** Minutes already blocked from now on. */
+  scheduledMinutes: number;
+}
+
+export interface CalendarSetup {
+  /** Databases that have a time_blocks property: id -> property key. */
+  sources: { database: string; property: string; name: string }[];
+  /** Pages that color events (e.g. projects), for the project filter. */
+  groups: (PageRef & { color: Color })[];
 }
 
 export type Actor = "user" | "claude" | "external";

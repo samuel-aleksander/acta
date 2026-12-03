@@ -1,0 +1,352 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { notifyError } from "./dialogs.tsx";
+import FullCalendar from "@fullcalendar/react";
+import timeGridPlugin from "@fullcalendar/timegrid";
+import dayGridPlugin from "@fullcalendar/daygrid";
+import interactionPlugin, { Draggable } from "@fullcalendar/interaction";
+import type { EventClickArg, EventDropArg, EventInput, DateSelectArg, EventContentArg } from "@fullcalendar/core";
+import type { EventReceiveArg, EventResizeDoneArg } from "@fullcalendar/interaction";
+import { api, formatMinutes, localTime, type BacklogItem, type CalendarEvent, type DatabaseInfo, type PageRef } from "./api.ts";
+import { formatBlock, formatDate, goPage, Popover } from "./components.tsx";
+import { useLive, useLiveQuery } from "./live.tsx";
+
+const GROUP_KEY = "acta.calendar.group";
+const VIEW_KEY = "acta.calendar.view";
+
+function readPref(key: string): string | undefined {
+  try {
+    return localStorage.getItem(key) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function writePref(key: string, value?: string) {
+  try {
+    if (value) localStorage.setItem(key, value);
+    else localStorage.removeItem(key);
+  } catch {
+    /* private mode */
+  }
+}
+
+async function attempt(fn: () => Promise<unknown>, onError?: () => void) {
+  try {
+    await fn();
+  } catch (e) {
+    onError?.();
+    notifyError((e as Error).message);
+  }
+}
+
+export function CalendarView({ databases }: { databases: DatabaseInfo[] }) {
+  const { bump } = useLive();
+  const { data: setup } = useLiveQuery(() => api.calendarSetup(), []);
+  const [group, setGroup] = useState<string | undefined>(() => readPref(GROUP_KEY));
+  const [range, setRange] = useState<{ from: string; to: string } | null>(null);
+  const { data: events } = useLiveQuery(
+    () => (range ? api.calendarEvents(range.from, range.to, group) : Promise.resolve([] as CalendarEvent[])),
+    [range?.from, range?.to, group],
+  );
+  const { data: backlog } = useLiveQuery(() => api.backlog(group), [group]);
+  const [picker, setPicker] = useState<{ anchor: DOMRect; start: string; end: string } | null>(null);
+  const [detail, setDetail] = useState<{ anchor: DOMRect; event: CalendarEvent } | null>(null);
+  const [query, setQuery] = useState("");
+  const backlogRef = useRef<HTMLDivElement>(null);
+  const calRef = useRef<FullCalendar>(null);
+  const closePicker = () => {
+    setPicker(null);
+    calRef.current?.getApi().unselect(); // clear the highlighted selection
+  };
+
+  // Make backlog items draggable onto the calendar.
+  useEffect(() => {
+    if (!backlogRef.current) return;
+    const d = new Draggable(backlogRef.current, {
+      itemSelector: ".backlog-item",
+      eventData: (el) => ({
+        title: el.getAttribute("data-title") ?? "",
+        duration: { minutes: Number(el.getAttribute("data-minutes") ?? 60) },
+        extendedProps: { pageId: el.getAttribute("data-id") },
+        create: true,
+      }),
+    });
+    return () => d.destroy();
+  }, [setup?.sources.length]);
+
+  const fcEvents: EventInput[] = useMemo(
+    () =>
+      (events ?? []).map((e) => ({
+        id: `${e.pageId}:${e.block.id}`,
+        title: e.title,
+        start: e.block.start,
+        end: e.block.end,
+        backgroundColor: `var(--${e.color}-bg)`,
+        borderColor: `var(--${e.color}-strong)`,
+        textColor: `var(--${e.color}-fg)`,
+        classNames: e.done ? ["ev-done"] : [],
+        extendedProps: { event: e },
+      })),
+    [events],
+  );
+
+  if (!setup) return <div className="empty muted">Loading…</div>;
+  if (setup.sources.length === 0) return <CalendarSetupCard databases={databases} />;
+
+  const groupInfo = setup.groups.find((g) => g.id === group);
+  const visibleBacklog = (backlog ?? []).filter((b) => b.title.toLowerCase().includes(query.toLowerCase()));
+
+  const onReceive = (info: EventReceiveArg) => {
+    const pageId = info.event.extendedProps.pageId as string;
+    const start = info.event.start!;
+    const end = info.event.end ?? new Date(start.getTime() + 60 * 60_000);
+    info.event.remove(); // the real event comes back from the server
+    void attempt(() => api.scheduleBlock(pageId, { start: localTime(start), end: localTime(end) })).then(bump);
+  };
+  const onMove = (info: EventDropArg | EventResizeDoneArg) => {
+    const e = info.event.extendedProps.event as CalendarEvent;
+    void attempt(
+      () => api.moveBlock(e.pageId, e.block.id, { start: localTime(info.event.start!), end: localTime(info.event.end!) }),
+      info.revert,
+    ).then(bump);
+  };
+  const onSelect = (info: DateSelectArg) => {
+    const js = info.jsEvent as MouseEvent | null;
+    const anchor = js ? new DOMRect(js.clientX, js.clientY, 0, 0) : new DOMRect(window.innerWidth / 2, 200, 0, 0);
+    setPicker({ anchor, start: localTime(info.start), end: localTime(info.end) });
+  };
+  const onClick = (info: EventClickArg) => {
+    setDetail({ anchor: info.el.getBoundingClientRect(), event: info.event.extendedProps.event as CalendarEvent });
+  };
+
+  return (
+    <div className="calendar-page">
+      <aside className="backlog">
+        <div className="backlog-head">
+          <h2>📅 Calendar</h2>
+          <select
+            className="input"
+            value={group ?? ""}
+            onChange={(e) => {
+              const v = e.target.value || undefined;
+              setGroup(v);
+              writePref(GROUP_KEY, v);
+            }}
+          >
+            <option value="">All projects</option>
+            {setup.groups.map((g) => (
+              <option key={g.id} value={g.id}>
+                {g.title}
+              </option>
+            ))}
+          </select>
+          {groupInfo && (
+            <a className="small muted" href={`#/page/${encodeURIComponent(groupInfo.id)}`}>
+              <span className={`swatch s-${groupInfo.color}`} /> Open {groupInfo.title} →
+            </a>
+          )}
+        </div>
+        <div className="backlog-label">
+          To schedule <span className="muted small">drag onto the calendar</span>
+        </div>
+        <input className="input" placeholder="Filter tasks…" value={query} onChange={(e) => setQuery(e.target.value)} />
+        <div className="backlog-list" ref={backlogRef}>
+          {visibleBacklog.map((b) => (
+            <BacklogRow key={b.id} item={b} />
+          ))}
+          {backlog && visibleBacklog.length === 0 && <div className="menu-empty">Nothing open{groupInfo ? ` in ${groupInfo.title}` : ""}.</div>}
+        </div>
+      </aside>
+      <div className="calendar-main">
+        <FullCalendar
+          ref={calRef}
+          plugins={[timeGridPlugin, dayGridPlugin, interactionPlugin]}
+          initialView={readPref(VIEW_KEY) ?? "timeGridWeek"}
+          headerToolbar={{ left: "prev,next today", center: "title", right: "timeGridDay,timeGridWeek,dayGridMonth" }}
+          buttonText={{ today: "Today", day: "Day", week: "Week", month: "Month" }}
+          firstDay={1}
+          height="100%"
+          nowIndicator
+          allDaySlot={false}
+          scrollTime="07:30:00"
+          slotDuration="00:30:00"
+          snapDuration="00:15:00"
+          slotLabelFormat={{ hour: "numeric", minute: "2-digit", meridiem: "short" }}
+          editable
+          droppable
+          selectable
+          selectMirror
+          events={fcEvents}
+          datesSet={(arg) => {
+            setRange({ from: localTime(arg.start), to: localTime(arg.end) });
+            writePref(VIEW_KEY, arg.view.type);
+          }}
+          eventReceive={onReceive}
+          eventDrop={onMove}
+          eventResize={onMove}
+          select={onSelect}
+          eventClick={onClick}
+          eventContent={(arg: EventContentArg) => <EventChip arg={arg} />}
+        />
+      </div>
+      {picker && (
+        <TaskPicker
+          anchor={picker.anchor}
+          items={backlog ?? []}
+          label={`${formatBlock({ id: "", start: picker.start, end: picker.end })}`}
+          onClose={closePicker}
+          onPick={async (item) => {
+            await attempt(() => api.scheduleBlock(item.id, { start: picker.start, end: picker.end }));
+            closePicker();
+            bump();
+          }}
+        />
+      )}
+      {detail && (
+        <Popover anchor={detail.anchor} onClose={() => setDetail(null)} width={280}>
+          <div className="pad stack">
+            <div className="event-detail-title">
+              <span className={`swatch s-${detail.event.color}`} /> {detail.event.title}
+            </div>
+            <div className="small muted">{formatBlock(detail.event.block)}</div>
+            {where(detail.event) && <div className="small">{where(detail.event)}</div>}
+            <div className="row">
+              <button className="btn small" onClick={() => goPage(detail.event.pageId)}>
+                Open task
+              </button>
+              <button
+                className="btn ghost small danger"
+                onClick={async () => {
+                  await attempt(() => api.removeBlock(detail.event.pageId, detail.event.block.id));
+                  setDetail(null);
+                  bump();
+                }}
+              >
+                Remove from calendar
+              </button>
+            </div>
+          </div>
+        </Popover>
+      )}
+    </div>
+  );
+}
+
+/** "Acme · Job Applications": the layers and the project a page sits under. */
+function where(x: { group?: PageRef; path: PageRef[] }): string {
+  return [...[...x.path].reverse().map((p) => p.title), x.group?.title].filter(Boolean).join(" · ");
+}
+
+function EventChip({ arg }: { arg: EventContentArg }) {
+  const e = arg.event.extendedProps.event as CalendarEvent | undefined;
+  return (
+    <div className="ev">
+      <div className="ev-title">{arg.event.title}</div>
+      <div className="ev-meta">
+        {arg.timeText}
+        {e && where(e) ? ` · ${where(e)}` : ""}
+      </div>
+    </div>
+  );
+}
+
+function BacklogRow({ item }: { item: BacklogItem }) {
+  const minutes = item.estimateMinutes ?? 60;
+  return (
+    <div className="backlog-item" data-id={item.id} data-title={item.title} data-minutes={minutes} title="Drag onto the calendar">
+      <span className={`swatch s-${item.color}`} />
+      <div className="backlog-body">
+        <a
+          className="backlog-title"
+          href={`#/page/${encodeURIComponent(item.id)}`}
+          onClick={(e) => e.stopPropagation()}
+          draggable={false}
+        >
+          {item.title}
+        </a>
+        <div className="backlog-meta">
+          {where(item) && <span>{where(item)}</span>}
+          {item.due && <span>Due {formatDate(item.due)}</span>}
+          {item.estimateMinutes ? <span>{formatMinutes(item.estimateMinutes)} est.</span> : null}
+          {item.scheduledMinutes > 0 && <span className="scheduled">{formatMinutes(item.scheduledMinutes)} planned</span>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function TaskPicker({
+  anchor,
+  items,
+  label,
+  onPick,
+  onClose,
+}: {
+  anchor: DOMRect;
+  items: BacklogItem[];
+  label: string;
+  onPick: (item: BacklogItem) => void;
+  onClose: () => void;
+}) {
+  const [q, setQ] = useState("");
+  const matches = items.filter((i) => i.title.toLowerCase().includes(q.toLowerCase())).slice(0, 12);
+  return (
+    <Popover anchor={anchor} onClose={onClose} width={300}>
+      <div className="pad">
+        <div className="small muted">Schedule a task for {label}</div>
+        <input
+          autoFocus
+          className="input"
+          placeholder="Search tasks…"
+          value={q}
+          onChange={(e) => setQ(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && matches[0] && onPick(matches[0])}
+        />
+      </div>
+      <div className="menu-list">
+        {matches.map((m) => (
+          <div key={m.id} className="menu-item" onClick={() => onPick(m)}>
+            <span className={`swatch s-${m.color}`} /> {m.title}
+            {where(m) && <span className="muted small"> · {where(m)}</span>}
+          </div>
+        ))}
+        {matches.length === 0 && <div className="menu-empty">No open tasks match.</div>}
+      </div>
+    </Popover>
+  );
+}
+
+function CalendarSetupCard({ databases }: { databases: DatabaseInfo[] }) {
+  const { bump } = useLive();
+  const candidates = databases.filter((d) => Object.values(d.schema.properties).some((p) => p.type === "relation"));
+  const [db, setDb] = useState(candidates.find((d) => d.id === "tasks")?.id ?? candidates[0]?.id ?? databases[0]?.id);
+  const target = databases.find((d) => d.id === db);
+  const rel = target && Object.values(target.schema.properties).find((p) => p.type === "relation");
+  const related = rel && databases.find((d) => d.id === rel.database);
+  return (
+    <div className="setup-card">
+      <h2>📅 Set up your calendar</h2>
+      <p className="muted">
+        Pick the database whose pages you schedule. Acta adds a <b>Time blocks</b> property to it
+        {related ? (
+          <>
+            , and a <b>Color</b> to {related.schema.icon} {related.schema.name} so each one gets its own color on the calendar
+          </>
+        ) : null}
+        .
+      </p>
+      <div className="row">
+        <select className="input" value={db} onChange={(e) => setDb(e.target.value)}>
+          {databases.map((d) => (
+            <option key={d.id} value={d.id}>
+              {d.schema.icon} {d.schema.name}
+            </option>
+          ))}
+        </select>
+        <button className="btn primary" disabled={!db} onClick={() => attempt(() => api.setupCalendar(db!)).then(bump)}>
+          Turn on calendar
+        </button>
+      </div>
+    </div>
+  );
+}

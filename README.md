@@ -2,7 +2,7 @@
 
 *Agenda* is Latin for "things to be done"; *acta* means "things done."
 
-Acta is a local-first, Notion-style workspace built on plain markdown files. It has databases with typed properties, a page for every row, table and board views, relations between databases, and a built-in MCP server so Claude (or any MCP client) can work in it with you.
+Acta is a local-first, Notion-style workspace built on plain markdown files. It has databases with typed properties, a page for every row, table and board views, relations between databases, a calendar for time-blocking tasks, and a built-in MCP server so Claude (or any MCP client) can work in it with you.
 
 - **Your data is a folder of `.md` files.** You can open it in Obsidian, edit it in any editor, or read it with scripts.
 - **Every change is versioned with git**, and each commit records who made it (you, Claude, or another app).
@@ -56,9 +56,39 @@ Draft three headline options first.
 
 - **The file name is the page title.** Renaming a page renames the file and updates every `[[link]]` to it.
 - **Relations are stored on one side only**, as `[[links]]`. The reverse side (e.g. a project's *Tasks*) is computed.
-- **Property types:** text, number, select, multi-select, status, date, checkbox, URL, relation.
+- **Property types:** text, number, select, multi-select, status, date, checkbox, URL, relation, color, time blocks.
 - **Task keys follow [TaskNotes](https://github.com/callumalpass/tasknotes) conventions** (`status`, `projects`, `due`, `scheduled`, `timeEstimate`, `tags`), so its Obsidian plugin can read the same files.
 - **Files edited outside Acta** (Obsidian, VS Code, git pull) are picked up live.
+
+## Layers
+
+Projects can have layers in between, e.g. **Job Applications → Acme → "Prepare for the technical interview"**:
+
+1. Create a database for the layer (e.g. Applications) and choose **"Each page belongs to: a page in Projects"**. Each company gets its own page and properties (stage, role, notes), plus a list of its tasks.
+2. Set a task's **Parent** to the company. Parent links to pages in *any* database, so a task can sit directly under a project, under a company, or even under another task (a sub-task).
+
+Acta follows the chain of parents up to the first page with a color (the project). The task gets that project's color on the calendar, shows as "Acme · Job Applications", and is included when you filter by the project or by Acme. You can add as many layers as you need.
+
+## Calendar
+
+The Calendar screen is for time-blocking tasks:
+- Drag a task from the "To schedule" list onto the week, or select an empty slot and pick a task.
+- Drag or resize a block to change it.
+- Each block takes the **color of its project**. A new project gets the least-used color, and you can change it from the project's Color property.
+- Filter by project to see just that project's tasks and time.
+
+Time blocks are stored on the task itself, in local time:
+
+```yaml
+timeBlocks:
+  - id: mx6nz3vp-f0ymn4
+    start: 2026-12-04T14:15
+    end: 2026-12-04T15:00
+```
+
+A dropped task gets the length of its estimate (a number property with unit `min`), or 1 hour. Tasks whose status is the last status option (e.g. Done) leave the "To schedule" list.
+
+For a vault created before the calendar existed, open Calendar and click **Turn on calendar**. This adds a Time blocks property to Tasks and a Color to Projects, and gives each project a different color.
 
 ## Connect Claude (MCP)
 
@@ -85,7 +115,7 @@ claude mcp add --transport http acta http://localhost:4317/mcp
 
 The stdio bridge forwards everything to the running server, so only one process ever writes your files.
 
-**Tools:** `list_databases`, `create_database`, `update_database`, `add_property`, `update_property`, `remove_property`, `set_views`, `query_pages`, `get_page`, `create_page`, `update_page`, `delete_page`, `search_pages`, `recent_changes`.
+**Tools:** `list_databases`, `create_database`, `update_database`, `add_property`, `update_property`, `remove_property`, `set_views`, `query_pages`, `get_page`, `create_page`, `update_page`, `delete_page`, `search_pages`, `recent_changes`, and for the calendar `get_calendar`, `get_backlog`, `schedule_task`, `move_time_block`, `remove_time_block`, `setup_calendar`.
 
 **Safety:**
 - Deletes go to `.trash/`.
@@ -109,7 +139,7 @@ npm start         # production build served by the API server on :4317
 ## Roadmap
 
 1. ~~Databases, pages, relations, table/board views, MCP~~ (phase 1)
-2. Calendar view: drag tasks into time blocks, colored by project
+2. ~~Calendar view: drag tasks into time blocks, colored by project~~ (phase 2)
 3. Two-way Google Calendar sync
 4. Time metrics per project and task
 5. Phone access (same server on an always-on machine, over Tailscale)

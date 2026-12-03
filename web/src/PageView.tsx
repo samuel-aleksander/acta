@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { confirmDialog, notifyError, promptDialog } from "./dialogs.tsx";
 import { api, propName, type DatabaseInfo } from "./api.ts";
 import { EmojiInput, goPage, PageLink, PropertyField, TYPE_ICONS, formatDate, usePopover } from "./components.tsx";
 import { Editor } from "./Editor.tsx";
@@ -22,7 +23,7 @@ export function PageView({ id, databases }: { id: string; databases: DatabaseInf
       try {
         await api.updatePage(page.id, { title: title.trim() });
       } catch (e) {
-        alert((e as Error).message);
+        notifyError((e as Error).message);
       }
       bump();
     }
@@ -35,6 +36,12 @@ export function PageView({ id, databases }: { id: string; databases: DatabaseInf
         <a href={href({ name: "db", db: db.id })}>
           {db.schema.icon} {db.schema.name}
         </a>
+        {page.lineage.map((a) => (
+          <span key={a.id}>
+            <span className="muted"> / </span>
+            <a href={href({ name: "page", id: a.id })}>{a.title}</a>
+          </span>
+        ))}
         <span className="muted"> / </span>
         <span>{page.title}</span>
         <span className="spacer" />
@@ -44,8 +51,17 @@ export function PageView({ id, databases }: { id: string; databases: DatabaseInf
         <button
           className="btn ghost small danger"
           onClick={async () => {
-            if (!confirm(`Move “${page.title}” to the trash? You can recover it from the vault's .trash folder.`)) return;
-            await api.deletePage(page.id);
+            const ok = await confirmDialog(`Move “${page.title}” to the trash? You can recover it from the vault's .trash folder.`, {
+              confirmLabel: "Move to trash",
+              danger: true,
+            });
+            if (!ok) return;
+            try {
+              await api.deletePage(page.id);
+            } catch (e) {
+              notifyError((e as Error).message);
+              return;
+            }
             bump();
             go({ name: "db", db: db.id });
           }}
@@ -86,7 +102,7 @@ export function PageView({ id, databases }: { id: string; databases: DatabaseInf
               <button
                 className="btn ghost small"
                 onClick={async () => {
-                  const name = prompt(`New page in ${r.sourceDatabase}, linked to “${page.title}”:`);
+                  const name = await promptDialog(`New page in ${r.sourceDatabase}, linked to “${page.title}”`, { placeholder: "Title", confirmLabel: "Create" });
                   if (!name?.trim()) return;
                   const created = await api.createPage(r.sourceDatabase, { title: name.trim(), properties: { [r.sourceProperty]: [page.title] } });
                   bump();
@@ -115,7 +131,7 @@ export function PageView({ id, databases }: { id: string; databases: DatabaseInf
           try {
             await api.updatePage(page.id, { body });
           } catch (e) {
-            alert((e as Error).message);
+            notifyError((e as Error).message);
           }
         }}
       />

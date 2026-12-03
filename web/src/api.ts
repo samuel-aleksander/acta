@@ -1,19 +1,24 @@
 import type {
+  BacklogItem,
+  CalendarEvent,
+  CalendarSetup,
   DatabaseInfo,
   Page,
   PageRef,
   PageSummary,
   PropertyDef,
+  TimeBlock,
   ViewDef,
 } from "../../core/types.ts";
 
 export type * from "../../core/types.ts";
-export { PROPERTY_TYPES, COLORS } from "../../core/types.ts";
+export { PROPERTY_TYPES, COLORS, ANY_DATABASE } from "../../core/types.ts";
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
   const res = await fetch(`/api${path}`, {
     method,
-    headers: body !== undefined ? { "content-type": "application/json" } : undefined,
+    // X-Acta marks requests from this UI (needed for body-less DELETEs; see server/index.ts).
+    headers: body !== undefined ? { "content-type": "application/json", "x-acta": "1" } : { "x-acta": "1" },
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({}));
@@ -26,7 +31,7 @@ const enc = encodeURIComponent;
 export const api = {
   databases: () => call<DatabaseInfo[]>("GET", "/databases"),
   database: (db: string) => call<DatabaseInfo>("GET", `/databases/${enc(db)}`),
-  createDatabase: (input: { name: string; icon?: string }) => call<DatabaseInfo>("POST", "/databases", input),
+  createDatabase: (input: { name: string; icon?: string; properties?: Record<string, PropertyDef> }) => call<DatabaseInfo>("POST", "/databases", input),
   updateDatabase: (db: string, patch: { name?: string; icon?: string | null }) => call<DatabaseInfo>("PATCH", `/databases/${enc(db)}`, patch),
   addProperty: (db: string, def: PropertyDef & { name: string }) => call<{ key: string }>("POST", `/databases/${enc(db)}/properties`, def),
   updateProperty: (db: string, key: string, patch: Partial<PropertyDef> & { key?: string }) =>
@@ -40,6 +45,16 @@ export const api = {
   updatePage: (id: string, input: { title?: string; icon?: string | null; properties?: Record<string, unknown>; body?: string }) =>
     call<Page>("PATCH", `/pages/${enc(id)}`, input),
   deletePage: (id: string) => call<{ trashedTo: string }>("DELETE", `/pages/${enc(id)}`),
+  calendarSetup: () => call<CalendarSetup>("GET", "/calendar/setup"),
+  setupCalendar: (database: string) => call<CalendarSetup>("POST", "/calendar/setup", { database }),
+  calendarEvents: (from: string, to: string, group?: string) =>
+    call<CalendarEvent[]>("GET", `/calendar/events?from=${enc(from)}&to=${enc(to)}${group ? `&group=${enc(group)}` : ""}`),
+  backlog: (group?: string) => call<BacklogItem[]>("GET", `/calendar/backlog${group ? `?group=${enc(group)}` : ""}`),
+  scheduleBlock: (pageId: string, time: { start: string; end: string }) =>
+    call<{ block: TimeBlock }>("POST", `/pages/${enc(pageId)}/blocks`, time),
+  moveBlock: (pageId: string, blockId: string, time: { start: string; end: string }) =>
+    call<{ block: TimeBlock }>("PATCH", `/pages/${enc(pageId)}/blocks/${enc(blockId)}`, time),
+  removeBlock: (pageId: string, blockId: string) => call<unknown>("DELETE", `/pages/${enc(pageId)}/blocks/${enc(blockId)}`),
   search: (q: string, db?: string) => call<PageRef[]>("GET", `/search?q=${enc(q)}${db ? `&db=${enc(db)}` : ""}`),
 };
 
@@ -47,4 +62,17 @@ export function propName(key: string, def?: PropertyDef): string {
   if (def?.name) return def.name;
   const spaced = key.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ");
   return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+}
+
+/** Date -> local "YYYY-MM-DDTHH:mm" (how Acta stores times). */
+export function localTime(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+export function formatMinutes(min: number): string {
+  if (min < 60) return `${min}m`;
+  const h = Math.floor(min / 60);
+  const m = min % 60;
+  return m ? `${h}h ${m}m` : `${h}h`;
 }

@@ -27,8 +27,11 @@ app.use((req: Request, res: Response, next: NextFunction) => {
     res.status(403).json({ error: "Cross-origin requests are not allowed." });
     return;
   }
-  if (!["GET", "HEAD", "OPTIONS"].includes(req.method) && !req.is("application/json")) {
-    res.status(415).json({ error: "Send JSON." });
+  // Changes must be JSON or carry the X-Acta header. Both force a CORS preflight,
+  // so a web page on another site can't send them (a plain form post can't).
+  // Body-less requests (DELETE) use the header, since they have no content type.
+  if (!["GET", "HEAD", "OPTIONS"].includes(req.method) && !req.is("application/json") && !req.get("x-acta")) {
+    res.status(415).json({ error: "Send JSON (or the X-Acta header for requests without a body)." });
     return;
   }
   next();

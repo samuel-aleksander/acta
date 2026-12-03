@@ -1,7 +1,21 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { notifyError, promptDialog } from "./dialogs.tsx";
 import { createPortal } from "react-dom";
-import { api, type Color, type DatabaseInfo, type PageRef, type PageSummary, type PropertyDef, type SelectOption } from "./api.ts";
-import { useLive } from "./live.tsx";
+import {
+  ANY_DATABASE,
+  api,
+  COLORS,
+  formatMinutes,
+  localTime,
+  type Color,
+  type DatabaseInfo,
+  type PageRef,
+  type PageSummary,
+  type PropertyDef,
+  type SelectOption,
+  type TimeBlock,
+} from "./api.ts";
+import { useLive, useLiveQuery } from "./live.tsx";
 import { go } from "./router.ts";
 
 // ------------------------------------------------------------------ popover
@@ -29,9 +43,11 @@ export function Popover({
   }, [anchor, width]);
   useEffect(() => {
     const down = (e: MouseEvent) => {
+      // Clicks in a dialog opened from this popover don't count as "outside".
+      if ((e.target as Element).closest?.(".acta-dialog")) return;
       if (ref.current && !ref.current.contains(e.target as Node)) onClose();
     };
-    const key = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    const key = (e: KeyboardEvent) => e.key === "Escape" && !document.querySelector(".acta-dialog") && onClose();
     const t = window.setTimeout(() => document.addEventListener("mousedown", down), 0);
     document.addEventListener("keydown", key);
     return () => {
@@ -144,6 +160,25 @@ export function ValueView({ def, value, relations }: { def: PropertyDef; value: 
           {String(value).replace(/^https?:\/\//, "")}
         </a>
       );
+    case "color":
+      return (
+        <span className="row small">
+          <span className={`swatch s-${String(value)}`} /> {COLOR_NAMES[String(value)] ?? String(value)}
+        </span>
+      );
+    case "time_blocks": {
+      const blocks = Array.isArray(value) ? (value as TimeBlock[]) : [];
+      if (!blocks.length) return null;
+      const nowStr = localTime(new Date());
+      const next = blocks.find((b) => b.end > nowStr);
+      const total = blocks.reduce((s, b) => s + (new Date(b.end).getTime() - new Date(b.start).getTime()) / 60_000, 0);
+      return (
+        <span className="small nowrap" title={blocks.map(formatBlock).join("\n")}>
+          {formatMinutes(Math.round(total))} · {blocks.length} block{blocks.length === 1 ? "" : "s"}
+          {next ? <span className="muted"> · next {formatDate(next.start.split("T")[0])}</span> : null}
+        </span>
+      );
+    }
     default:
       return <span className="text-value">{String(value)}</span>;
   }
@@ -155,7 +190,7 @@ export async function savePageProperty(pageId: string, key: string, value: unkno
   try {
     await api.updatePage(pageId, { properties: { [key]: value ?? null } });
   } catch (e) {
-    alert((e as Error).message);
+    notifyError((e as Error).message);
   }
   bump();
 }
@@ -194,7 +229,7 @@ export function PropertyField({
         {empty ? <span className="placeholder">{placeholder}</span> : <ValueView def={def} value={value} relations={page.relations[propKey]} />}
       </div>
       {pop.anchor && (
-        <Popover anchor={pop.anchor} onClose={pop.close} width={def.type === "relation" || def.type === "multi_select" || def.type === "select" || def.type === "status" ? 300 : 260}>
+        <Popover anchor={pop.anchor} onClose={pop.close} width={def.type === "time_blocks" ? 320 : def.type === "relation" || def.type === "multi_select" || def.type === "select" || def.type === "status" ? 300 : 260}>
           <ValueEditor db={db} def={def} propKey={propKey} page={page} value={value} onSave={save} onClose={pop.close} />
         </Popover>
       )}
@@ -227,6 +262,10 @@ function ValueEditor({
       return <RelationEditor def={def} current={page.relations[propKey] ?? []} onSave={onSave} />;
     case "date":
       return <DateEditor value={value as string | undefined} onSave={onSave} onClose={onClose} />;
+    case "color":
+      return <ColorEditor value={value as string | undefined} onSave={onSave} onClose={onClose} />;
+    case "time_blocks":
+      return <BlocksEditor pageId={page.id} blocks={Array.isArray(value) ? (value as TimeBlock[]) : []} />;
     default:
       return <TextEditor def={def} value={value} onSave={onSave} onClose={onClose} />;
   }
@@ -357,16 +396,24 @@ function RelationEditor({ def, current, onSave }: { def: PropertyDef; current: P
   const [q, setQ] = useState("");
   const [results, setResults] = useState<PageRef[]>([]);
   const { version } = useLive();
+  const anywhere = def.database === ANY_DATABASE;
+  const { data: databases } = useLiveQuery(() => (anywhere ? api.databases() : Promise.resolve([])), [anywhere]);
+  const dbName = (id: string) => databases?.find((d) => d.id === id)?.schema;
   useEffect(() => {
     let alive = true;
-    api.search(q, def.database).then((r) => alive && setResults(r));
+    api.search(q, anywhere ? undefined : def.database).then((r) => alive && setResults(r));
     return () => {
       alive = false;
     };
-  }, [q, def.database, version]);
+  }, [q, def.database, anywhere, version]);
   const titles = current.map((c) => c.title);
   const set = (list: string[]) => onSave(list.length ? list : null);
   const exists = results.some((r) => r.title.toLowerCase() === q.trim().toLowerCase());
+  const create = async (db: string) => {
+    await api.createPage(db, { title: q.trim() });
+    await set([...titles, q.trim()]);
+    setQ("");
+  };
   return (
     <div>
       {current.length > 0 && (
@@ -379,7 +426,7 @@ function RelationEditor({ def, current, onSave }: { def: PropertyDef; current: P
         </div>
       )}
       <div className="pad">
-        <input autoFocus className="input" placeholder="Link a page…" value={q} onChange={(e) => setQ(e.target.value)} />
+        <input autoFocus className="input" placeholder={anywhere ? "Link a page from any database…" : "Link a page…"} value={q} onChange={(e) => setQ(e.target.value)} />
       </div>
       <div className="menu-list">
         {results
@@ -387,20 +434,107 @@ function RelationEditor({ def, current, onSave }: { def: PropertyDef; current: P
           .map((r) => (
             <div key={r.id} className="menu-item" onClick={() => set([...titles, r.title])}>
               <span className="page-link-icon">↗</span> {r.title}
+              {anywhere && (
+                <span className="muted small check">
+                  {dbName(r.database)?.icon} {dbName(r.database)?.name ?? r.database}
+                </span>
+              )}
             </div>
           ))}
-        {q.trim() && !exists && (
-          <div
-            className="menu-item"
-            onClick={async () => {
-              await api.createPage(def.database!, { title: q.trim() });
-              await set([...titles, q.trim()]);
-              setQ("");
-            }}
-          >
-            + Create “{q.trim()}”
-          </div>
-        )}
+        {q.trim() &&
+          !exists &&
+          (anywhere ? (databases ?? []).map((d) => ({ id: d.id, label: `${d.schema.icon ?? ""} ${d.schema.name}` })) : [{ id: def.database!, label: "" }]).map((d) => (
+            <div key={d.id} className="menu-item" onClick={() => create(d.id)}>
+              + Create “{q.trim()}”{d.label && <span className="muted small"> in {d.label}</span>}
+            </div>
+          ))}
+      </div>
+    </div>
+  );
+}
+
+export const COLOR_NAMES: Record<string, string> = {
+  gray: "Gray",
+  brown: "Brown",
+  orange: "Orange",
+  yellow: "Yellow",
+  green: "Green",
+  blue: "Blue",
+  purple: "Purple",
+  pink: "Pink",
+  red: "Red",
+};
+
+function ColorEditor({ value, onSave, onClose }: { value?: string; onSave: (v: unknown) => Promise<void>; onClose: () => void }) {
+  return (
+    <div className="pad swatch-grid">
+      {COLORS.map((c) => (
+        <button
+          key={c}
+          className={`swatch-btn${c === value ? " active" : ""}`}
+          title={COLOR_NAMES[c]}
+          onClick={async () => {
+            await onSave(c);
+            onClose();
+          }}
+        >
+          <span className={`swatch big s-${c}`} />
+          <span className="small">{COLOR_NAMES[c]}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function formatBlock(b: TimeBlock): string {
+  const [d, t1] = b.start.split("T");
+  const [d2, t2] = b.end.split("T");
+  return `${formatDate(d)} ${t1}–${d2 === d ? t2 : `${formatDate(d2)} ${t2}`}`;
+}
+
+function BlocksEditor({ pageId, blocks }: { pageId: string; blocks: TimeBlock[] }) {
+  const { bump } = useLive();
+  const [start, setStart] = useState("");
+  const [end, setEnd] = useState("");
+  const run = async (fn: () => Promise<unknown>) => {
+    try {
+      await fn();
+    } catch (e) {
+      notifyError((e as Error).message);
+    }
+    bump();
+  };
+  return (
+    <div className="pad stack">
+      {blocks.length === 0 && <div className="menu-empty">Not scheduled yet.</div>}
+      {blocks.map((b) => (
+        <div key={b.id} className="row small block-row">
+          <span className="spacer">{formatBlock(b)}</span>
+          <button className="btn ghost small" onClick={() => run(() => api.removeBlock(pageId, b.id))} title="Remove from calendar">
+            ×
+          </button>
+        </div>
+      ))}
+      <div className="menu-label">Add a block</div>
+      <input className="input" type="datetime-local" value={start} onChange={(e) => setStart(e.target.value)} />
+      <input className="input" type="datetime-local" value={end} min={start} onChange={(e) => setEnd(e.target.value)} />
+      <div className="row">
+        <button
+          className="btn primary small"
+          disabled={!start || !end}
+          onClick={() =>
+            run(async () => {
+              await api.scheduleBlock(pageId, { start, end });
+              setStart("");
+              setEnd("");
+            })
+          }
+        >
+          Add
+        </button>
+        <a className="small muted" href="#/calendar">
+          Or drag it onto the calendar →
+        </a>
       </div>
     </div>
   );
@@ -417,6 +551,8 @@ export const TYPE_ICONS: Record<string, string> = {
   checkbox: "☑",
   url: "🔗",
   relation: "↗",
+  color: "◐",
+  time_blocks: "◷",
 };
 
 export const TYPE_LABELS: Record<string, string> = {
@@ -429,6 +565,8 @@ export const TYPE_LABELS: Record<string, string> = {
   checkbox: "Checkbox",
   url: "URL",
   relation: "Relation",
+  color: "Color",
+  time_blocks: "Time blocks",
 };
 
 export function EmojiInput({ value, onChange, placeholder = "📄" }: { value?: string; onChange: (v: string | null) => void; placeholder?: string }) {
@@ -436,8 +574,8 @@ export function EmojiInput({ value, onChange, placeholder = "📄" }: { value?: 
     <button
       className="emoji-btn"
       title="Change icon (type or paste an emoji)"
-      onClick={() => {
-        const v = window.prompt("Icon (an emoji). Leave empty to remove.", value ?? "");
+      onClick={async () => {
+        const v = await promptDialog("Icon: type or paste an emoji. Leave empty to remove it.", { defaultValue: value ?? "", confirmLabel: "Save" });
         if (v !== null) onChange(v.trim() || null);
       }}
     >

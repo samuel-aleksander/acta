@@ -44,6 +44,19 @@ export function apiRouter(vault: Vault): Router {
   r.patch("/pages/:id", wrap((req) => vault.updatePage(p(req, "id"), req.body, "user")));
   r.delete("/pages/:id", wrap((req) => vault.deletePage(p(req, "id"), "user")));
 
+  // Calendar: time blocks live in each task's frontmatter.
+  const q = (req: Request, name: string) => (req.query[name] ? String(req.query[name]) : undefined);
+  r.get("/calendar/setup", wrap(() => vault.calendarSetup()));
+  r.post("/calendar/setup", wrap((req) => vault.setupCalendar(String(req.body.database), "user")));
+  r.get(
+    "/calendar/events",
+    wrap((req) => vault.calendarEvents({ from: q(req, "from") ?? "0000", to: q(req, "to") ?? "9999", group: q(req, "group") })),
+  );
+  r.get("/calendar/backlog", wrap((req) => vault.backlog({ group: q(req, "group") })));
+  r.post("/pages/:id/blocks", wrap((req) => vault.scheduleBlock(p(req, "id"), req.body, "user")));
+  r.patch("/pages/:id/blocks/:block", wrap((req) => vault.moveBlock(p(req, "id"), p(req, "block"), req.body, "user")));
+  r.delete("/pages/:id/blocks/:block", wrap((req) => vault.removeBlock(p(req, "id"), p(req, "block"), "user")));
+
   r.get("/search", wrap((req) => vault.search(String(req.query.q ?? ""), req.query.db ? String(req.query.db) : undefined)));
   r.get("/history", wrap(() => vault.history(50)));
 

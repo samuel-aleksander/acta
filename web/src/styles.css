@@ -200,3 +200,71 @@ td.col-title:hover .open-hint { display: inline-block; }
 .editor .bn-editor { background: transparent; padding-inline: 54px; }
 .editor .bn-container[data-color-scheme] { --bn-colors-editor-background: var(--bg); }
 .save-status { position: fixed; bottom: 14px; right: 20px; font-size: 12px; color: var(--muted); }
+
+/* colors: strong tones for calendar borders and swatches */
+:root {
+  --gray-strong: #9b9a97; --brown-strong: #a27763; --orange-strong: #d9730d; --yellow-strong: #cb912f; --green-strong: #448361;
+  --blue-strong: #337ea9; --purple-strong: #9065b0; --pink-strong: #c14c8a; --red-strong: #d44c47;
+}
+.swatch { display: inline-block; width: 10px; height: 10px; border-radius: 3px; flex-shrink: 0; vertical-align: middle; }
+.swatch.big { width: 18px; height: 18px; border-radius: 5px; }
+.s-gray { background: var(--gray-strong); } .s-brown { background: var(--brown-strong); } .s-orange { background: var(--orange-strong); }
+.s-yellow { background: var(--yellow-strong); } .s-green { background: var(--green-strong); } .s-blue { background: var(--blue-strong); }
+.s-purple { background: var(--purple-strong); } .s-pink { background: var(--pink-strong); } .s-red { background: var(--red-strong); }
+.swatch-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
+.swatch-btn { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px 4px; border: 1px solid transparent; border-radius: 6px; background: none; cursor: pointer; }
+.swatch-btn:hover { background: var(--bg-hover); }
+.swatch-btn.active { border-color: var(--accent); }
+.block-row { padding: 2px 0; }
+
+/* calendar */
+.calendar-page { display: flex; height: 100%; }
+.backlog { width: 300px; flex-shrink: 0; border-right: 1px solid var(--border); padding: 20px 14px; display: flex; flex-direction: column; gap: 10px; overflow: hidden; }
+.backlog-head { display: flex; flex-direction: column; gap: 8px; }
+.backlog-head h2 { margin: 0 0 4px; font-size: 20px; }
+.backlog-head a { text-decoration: none; display: flex; align-items: center; gap: 6px; }
+.backlog-label { font-weight: 500; margin-top: 8px; display: flex; justify-content: space-between; align-items: baseline; }
+.backlog-list { overflow-y: auto; display: flex; flex-direction: column; gap: 4px; margin: 0 -4px; padding: 0 4px 20px; }
+.backlog-item { display: flex; gap: 8px; align-items: flex-start; padding: 7px 8px; border-radius: 6px; border: 1px solid var(--border); cursor: grab; background: var(--bg); }
+.backlog-item:hover { background: var(--bg-hover); }
+.backlog-item .swatch { margin-top: 5px; }
+.backlog-body { min-width: 0; flex: 1; }
+.backlog-title { text-decoration: none; font-weight: 500; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.backlog-title:hover { text-decoration: underline; }
+.backlog-meta { display: flex; flex-wrap: wrap; gap: 2px 8px; font-size: 12px; color: var(--muted); }
+.backlog-meta .scheduled { color: var(--green-strong); }
+.calendar-main { flex: 1; min-width: 0; padding: 16px 20px 16px; }
+.setup-card { max-width: 560px; margin: 80px auto; padding: 28px; border: 1px solid var(--border); border-radius: 10px; }
+.setup-card h2 { margin-top: 0; }
+.event-detail-title { font-weight: 600; display: flex; align-items: center; gap: 8px; }
+
+.fc { --fc-border-color: var(--border); --fc-page-bg-color: var(--bg); --fc-neutral-bg-color: var(--bg-hover);
+  --fc-today-bg-color: rgba(35, 131, 226, 0.06); --fc-now-indicator-color: #e03e3e; --fc-highlight-color: rgba(35, 131, 226, 0.12);
+  --fc-button-bg-color: var(--bg); --fc-button-border-color: var(--border); --fc-button-text-color: var(--text);
+  --fc-button-hover-bg-color: var(--bg-hover); --fc-button-hover-border-color: var(--border);
+  --fc-button-active-bg-color: var(--bg-active); --fc-button-active-border-color: var(--border); font-size: 13px; }
+.fc .fc-toolbar-title { font-size: 18px; font-weight: 600; }
+.fc .fc-button { font-size: 13px; padding: 4px 10px; box-shadow: none !important; }
+.fc .fc-col-header-cell-cushion, .fc .fc-daygrid-day-number { color: var(--text); text-decoration: none; font-weight: 500; }
+.fc .fc-timegrid-slot-label-cushion { color: var(--muted); font-size: 11px; }
+.fc .fc-timegrid-event, .fc .fc-daygrid-event { border-width: 0 0 0 3px; border-radius: 4px; box-shadow: 0 1px 2px rgba(15, 15, 15, 0.08); }
+.fc .fc-daygrid-event { padding: 0 4px; }
+.fc .ev { padding: 2px 4px; overflow: hidden; line-height: 1.25; }
+.fc .ev-title { font-weight: 600; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fc .ev-meta { font-size: 11px; opacity: 0.8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fc .ev-done { opacity: 0.55; }
+.fc .ev-done .ev-title { text-decoration: line-through; }
+.fc .fc-event-mirror { opacity: 0.8; }
+.nowrap { white-space: nowrap; }
+.menu-item .check { white-space: nowrap; }
+
+/* in-page dialogs and toasts (native confirm/prompt are blocked in some browsers) */
+.acta-dialog { position: fixed; inset: 0; z-index: 2000; background: rgba(15, 15, 15, 0.35); display: flex; align-items: flex-start; justify-content: center; padding-top: 18vh; }
+.dialog-box { width: min(420px, calc(100vw - 32px)); background: var(--bg); border-radius: 10px; box-shadow: var(--shadow); padding: 18px; display: flex; flex-direction: column; gap: 12px; }
+.dialog-title { font-weight: 600; font-size: 15px; }
+.dialog-message { line-height: 1.45; }
+.dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.btn.danger-solid { background: var(--danger); border-color: var(--danger); color: #fff; }
+.btn.danger-solid:hover { filter: brightness(0.95); }
+.toasts { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); z-index: 2100; display: flex; flex-direction: column; gap: 8px; }
+.toast { background: var(--red-bg); color: var(--red-fg); padding: 10px 14px; border-radius: 8px; box-shadow: var(--shadow); cursor: pointer; max-width: 520px; }
