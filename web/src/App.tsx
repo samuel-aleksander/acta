@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { notifyError } from "./dialogs.tsx";
-import { api, type DatabaseInfo, type PageSummary } from "./api.ts";
+import { ANY_DATABASE, api, type DatabaseInfo, type PageSummary } from "./api.ts";
 import { Popover, usePopover } from "./components.tsx";
 import { CalendarView } from "./CalendarView.tsx";
 import { DatabaseView } from "./DatabaseView.tsx";
@@ -120,7 +120,11 @@ function PageTree({ pagesDb, activePage }: { pagesDb?: DatabaseInfo; activePage?
   // Pages inside a task or project are left out: they're reached from that page.
   const pages = [...(data?.pages ?? [])].sort((a, b) => a.created.localeCompare(b.created));
   const ids = new Set(pages.map((p) => p.id));
-  const parentKey = pagesDb && Object.entries(pagesDb.schema.properties).find(([k, d]) => d.type === "relation" && (k === "parent" || d.database === pagesDb.id))?.[0];
+  // Same rule as the server's Vault.parentKey: the "parent" relation, else one to this database or to any.
+  const relations = Object.entries(pagesDb?.schema.properties ?? {}).filter(([, d]) => d.type === "relation");
+  const parentKey = (
+    relations.find(([k]) => k === "parent") ?? relations.find(([, d]) => d.database === pagesDb?.id || d.database === ANY_DATABASE)
+  )?.[0];
   const parentOf = (p: PageSummary) => {
     const id = parentKey ? p.relations[parentKey]?.[0]?.id : undefined;
     return id && ids.has(id) && id !== p.id ? id : "";
