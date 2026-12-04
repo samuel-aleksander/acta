@@ -40,7 +40,10 @@ export function apiRouter(vault: Vault): Router {
   );
   r.post("/databases/:db/pages", wrap((req) => vault.createPage(p(req, "db"), req.body, "user")));
 
-  r.get("/pages/:id", wrap((req) => vault.getPage(p(req, "id"))));
+  // Free-standing pages (Notion-style), optionally inside another page.
+  r.post("/pages", wrap((req) => vault.createFreePage(req.body ?? {}, "user")));
+  // By id, or by title: links in page text ([[Title]]) open as #/page/<Title>.
+  r.get("/pages/:id", wrap((req) => vault.resolvePage(p(req, "id"))));
   r.patch("/pages/:id", wrap((req) => vault.updatePage(p(req, "id"), req.body, "user")));
   r.delete("/pages/:id", wrap((req) => vault.deletePage(p(req, "id"), "user")));
 

@@ -77,6 +77,13 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 1
 .side-icon { width: 20px; text-align: center; }
 .side-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .side-count { font-size: 12px; color: var(--faint); }
+.side-label-row { display: flex; align-items: center; justify-content: space-between; margin-top: 8px; }
+.tree-item { gap: 2px; }
+.tree-toggle, .tree-add { border: 0; background: none; color: var(--muted); cursor: pointer; padding: 0; width: 18px; height: 20px; border-radius: 4px; font-size: 11px; flex-shrink: 0; }
+.tree-toggle:hover, .tree-add:hover { background: var(--bg-active); }
+.tree-item .tree-add { visibility: hidden; }
+.tree-item:hover .tree-add, .tree-add.visible { visibility: visible; }
+.tree-item .side-icon { width: 22px; }
 .side-foot { margin-top: auto; padding: 10px; }
 
 /* shared */

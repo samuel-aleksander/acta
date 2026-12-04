@@ -99,6 +99,9 @@ function TableView({
   const [menu, setMenu] = useState<{ key: string; anchor: DOMRect } | null>(null);
   const add = usePopover();
   const [newTitle, setNewTitle] = useState("");
+  // Free pages inside a task show on the task's page, not as a table column.
+  const freePages = new Set(databases.filter((d) => d.schema.kind === "pages" && d.id !== db.id).map((d) => d.id));
+  const reverse = db.reverse.filter((r) => !freePages.has(r.sourceDatabase));
   return (
     <div className="table-wrap">
       <table className="table">
@@ -112,7 +115,7 @@ function TableView({
                 <span className="type-icon">{TYPE_ICONS[db.schema.properties[k]?.type]}</span> {propName(k, db.schema.properties[k])}
               </th>
             ))}
-            {db.reverse.map((r) => (
+            {reverse.map((r) => (
               <th key={r.key} className="computed" title={`Computed from ${r.sourceDatabase}`}>
                 <span className="type-icon">↖</span> {r.name}
               </th>
@@ -135,7 +138,7 @@ function TableView({
                   <PropertyField db={db} page={p} propKey={k} />
                 </td>
               ))}
-              {db.reverse.map((r) => (
+              {reverse.map((r) => (
                 <td key={r.key}>
                   <span className="chips">
                     {(p.backlinks[r.key] ?? []).map((b) => (
@@ -148,7 +151,7 @@ function TableView({
             </tr>
           ))}
           <tr className="new-row">
-            <td colSpan={keys.length + db.reverse.length + 2}>
+            <td colSpan={keys.length + reverse.length + 2}>
               <input
                 className="new-input"
                 placeholder="+ New page"

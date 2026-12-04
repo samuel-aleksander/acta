@@ -3,6 +3,7 @@ import { BlockNoteSchema, defaultBlockSpecs, filterSuggestionItems, insertOrUpda
 import { getDefaultReactSlashMenuItems, SuggestionMenuController, useCreateBlockNote } from "@blocknote/react";
 import { BlockNoteView } from "@blocknote/mantine";
 import { calloutBlock, calloutToMarkdown, splitCallouts } from "./Callout.tsx";
+import { go } from "./router.ts";
 import "@blocknote/core/fonts/inter.css";
 import "@blocknote/mantine/style.css";
 
@@ -17,6 +18,29 @@ function useDarkMode(): boolean {
   return dark;
 }
 
+// Pages link to each other with [[Title]] (rename-safe, Obsidian-compatible). BlockNote
+// doesn't know that syntax, so the editor shows them as links to #/page/<Title>.
+const PAGE_HREF = "#/page/";
+// Group 1 keeps a heading part ([[Page#Section]]) so it survives saving.
+const WIKILINK = /\[\[([^\]|]+)(?:\|([^\]]*))?\]\]/g;
+const PAGE_MD_LINK = /\[([^\]]*)\]\(#\/page\/([^)\s]+)\)/g;
+
+function wikiToMarkdown(md: string): string {
+  return md.replace(WIKILINK, (_m, title: string, alias?: string) => `[${alias || title}](${PAGE_HREF}${encodeURIComponent(title.trim())})`);
+}
+
+function markdownToWiki(md: string): string {
+  return md.replace(PAGE_MD_LINK, (m, text: string, target: string) => {
+    let title: string;
+    try {
+      title = decodeURIComponent(target);
+    } catch {
+      return m;
+    }
+    return text && text !== title ? `[[${title}|${text}]]` : `[[${title}]]`;
+  });
+}
+
 const schema = BlockNoteSchema.create({ blockSpecs: { ...defaultBlockSpecs, callout: calloutBlock() } });
 type Doc = typeof schema.BlockNoteEditor;
 type DocBlock = Doc["document"][number];
@@ -25,7 +49,7 @@ type DocPartialBlock = Parameters<Doc["insertBlocks"]>[0][number];
 /** Page markdown to blocks; Obsidian callouts become callout blocks. */
 function markdownToBlocks(editor: Doc, md: string): DocPartialBlock[] {
   return splitCallouts(md).flatMap((seg): DocPartialBlock[] => {
-    const blocks = editor.tryParseMarkdownToBlocks(seg.text);
+    const blocks = editor.tryParseMarkdownToBlocks(wikiToMarkdown(seg.text));
     if (seg.kind === "md") return blocks;
     // A callout holds one run of text: its paragraphs are joined by line breaks.
     const content = blocks.flatMap((b, i) => [
@@ -54,7 +78,7 @@ function blocksToMarkdown(editor: Doc, blocks: DocBlock[]): string {
     parts.push(calloutToMarkdown(b.props.kind, text));
   }
   flushRun();
-  return parts.filter(Boolean).join("\n\n") + "\n";
+  return markdownToWiki(parts.filter(Boolean).join("\n\n")) + "\n";
 }
 
 /**
@@ -62,7 +86,16 @@ function blocksToMarkdown(editor: Doc, blocks: DocBlock[]): string {
  * you type, so opening a page never rewrites its file. If the file changes
  * elsewhere (Claude, Obsidian) while you aren't editing, it reloads.
  */
-export function Editor({ markdown, onSave }: { markdown: string; onSave: (md: string) => Promise<void> }) {
+export function Editor({
+  markdown,
+  onSave,
+  onNewPage,
+}: {
+  markdown: string;
+  onSave: (md: string) => Promise<void>;
+  /** "/page": creates a page (inside this one) and returns it, so the editor can link to it. */
+  onNewPage?: () => Promise<{ id: string; title: string }>;
+}) {
   const editor = useCreateBlockNote({ schema });
   const dark = useDarkMode();
   const ready = useRef(false);
@@ -93,6 +126,15 @@ export function Editor({ markdown, onSave }: { markdown: string; onSave: (md: st
 
   useEffect(() => () => void flush(), []); // save on leave
 
+  const newPage = async () => {
+    if (!onNewPage) return;
+    const page = await onNewPage();
+    editor.insertInlineContent([{ type: "link", href: PAGE_HREF + encodeURIComponent(page.title), content: page.title }]);
+    dirty.current = true;
+    await flush(); // the link is saved before we leave for the new page
+    go({ name: "page", id: page.id });
+  };
+
   // The menu shows a group header wherever the group changes, so the callout goes
   // right after the last built-in basic block rather than in a group of its own.
   const slashItemsWithCallout = () => {
@@ -110,7 +152,24 @@ export function Editor({ markdown, onSave }: { markdown: string; onSave: (md: st
   };
 
   return (
-    <div className="editor">
+    <div
+      className="editor"
+      onClickCapture={(e) => {
+        // A link to another page opens it, like a page block in Notion.
+        const a = (e.target as HTMLElement).closest("a");
+        const href = a?.getAttribute("href");
+        if (!href?.startsWith(PAGE_HREF)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        let title = href.slice(PAGE_HREF.length);
+        try {
+          title = decodeURIComponent(title);
+        } catch {
+          /* keep it as written */
+        }
+        go({ name: "page", id: title.split("#")[0].trim() });
+      }}
+    >
       <BlockNoteView
         editor={editor}
         theme={dark ? "dark" : "light"}
@@ -125,7 +184,26 @@ export function Editor({ markdown, onSave }: { markdown: string; onSave: (md: st
       >
         <SuggestionMenuController
           triggerCharacter="/"
-          getItems={async (query) => filterSuggestionItems(slashItemsWithCallout(), query)}
+          getItems={async (query) =>
+            filterSuggestionItems(
+              [
+                ...(onNewPage
+                  ? [
+                      {
+                        title: "Page",
+                        subtext: "Add a page inside this page",
+                        aliases: ["page", "subpage", "doc", "note"],
+                        group: "Pages",
+                        icon: <span>📄</span>,
+                        onItemClick: () => void newPage(),
+                      },
+                    ]
+                  : []),
+                ...slashItemsWithCallout(),
+              ],
+              query,
+            )
+          }
         />
       </BlockNoteView>
       <div className="save-status">{status === "saving" ? "Saving…" : status === "saved" ? "Saved" : ""}</div>

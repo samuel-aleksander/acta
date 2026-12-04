@@ -134,4 +134,24 @@ describe("vault", () => {
       await rm(other, { recursive: true, force: true });
     }
   });
+
+  it("creates free-standing pages that nest through Parent", async () => {
+    const top = await vault.createFreePage({ title: "Reading notes" }, "user");
+    assert.equal(top.database, "pages");
+    assert.equal(vault.getDatabase("pages").schema.kind, "pages");
+    const child = await vault.createFreePage({ title: "Dune", parent: top.id }, "user");
+    const grandchild = await vault.createPage("pages", { title: "Chapter 1", properties: { parent: ["Dune"] } }, "claude");
+    assert.deepEqual(vault.getPage(grandchild.id).lineage.map((r) => r.title), ["Reading notes", "Dune"]);
+    assert.deepEqual(vault.getPage(top.id).backlinks["pages.parent"].map((r) => r.title), ["Dune"]);
+    assert.match(await readFile(join(dir, "pages", "Dune.md"), "utf8"), /parent:\n  - "\[\[Reading notes\]\]"/);
+    await assert.rejects(vault.createFreePage({ title: "Orphan", parent: "Nope" }, "user"), /No page "Nope"/);
+    assert.equal(child.lineage.length, 1);
+  });
+
+  it("puts a free page inside a task", async () => {
+    const task = vault.resolvePage("Write landing page copy", "tasks");
+    const notes = await vault.createFreePage({ title: "Copy drafts", parent: task.id }, "user");
+    assert.deepEqual(notes.lineage.map((r) => r.title), ["Website Redesign", "Write landing page copy"]);
+    assert.deepEqual(vault.getPage(task.id).backlinks["pages.parent"].map((r) => r.title), ["Copy drafts"]);
+  });
 });

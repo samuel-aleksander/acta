@@ -15,6 +15,9 @@ export const PROPERTY_TYPES = [
 ] as const;
 export type PropertyType = (typeof PROPERTY_TYPES)[number];
 
+/** Folder of the free-standing pages database, created the first time you add a page. */
+export const PAGES_DB = "pages";
+
 /** Relation target meaning "a page in any database", used for Parent links between layers. */
 export const ANY_DATABASE = "*";
 
@@ -102,6 +105,11 @@ export interface DatabaseSchema {
    * relations say otherwise.
    */
   partOf?: string;
+  /**
+   * "pages": the vault's free-standing pages (Notion-style documents). The sidebar shows
+   * them as a tree instead of a table; they nest through their Parent property.
+   */
+  kind?: "pages";
   properties: Record<string, PropertyDef>;
   views: ViewDef[];
 }

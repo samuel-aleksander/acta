@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { confirmDialog, notifyError, promptDialog } from "./dialogs.tsx";
 import { api, propName, type DatabaseInfo } from "./api.ts";
 import { EmojiInput, goPage, PageLink, PropertyField, TYPE_ICONS, formatDate, usePopover } from "./components.tsx";
@@ -13,10 +13,23 @@ export function PageView({ id, databases }: { id: string; databases: DatabaseInf
   const [title, setTitle] = useState<string | null>(null);
   const [menu, setMenu] = useState<{ key: string; anchor: DOMRect } | null>(null);
   const add = usePopover();
-  if (error) return <div className="empty">{error.includes("not found") ? "This page doesn't exist anymore (deleted or renamed outside Acta)." : error}</div>;
+  // Opened by title (a [[link]] in page text): switch the address to the page's id.
+  useEffect(() => {
+    if (page && page.id !== id) window.location.replace(href({ name: "page", id: page.id }));
+  }, [page, id]);
+  if (error) return <div className="empty">{error.includes("not found") || error.startsWith("No page") ? "This page doesn't exist anymore (deleted or renamed outside Acta)." : error}</div>;
   if (!page) return <div className="empty muted">Loading…</div>;
   const db = databases.find((d) => d.id === page.database);
   if (!db) return null;
+  // Free-standing pages read like documents: only show computed links that have something in them.
+  // On a task or project, its sub-pages show once it has some (made with /page).
+  const isDoc = db.schema.kind === "pages";
+  const isFreePages = (dbId: string) => databases.find((d) => d.id === dbId)?.schema.kind === "pages";
+  const reverse = db.reverse.filter((r) =>
+    isDoc ? r.sourceDatabase === db.id || page.backlinks[r.key]?.length : !isFreePages(r.sourceDatabase) || page.backlinks[r.key]?.length,
+  );
+  // Breadcrumb starts at the top ancestor's database (e.g. Projects for a page inside a task).
+  const rootDb = (isDoc && databases.find((d) => d.id === page.lineage[0]?.database)) || db;
 
   const saveTitle = async () => {
     if (title !== null && title.trim() && title.trim() !== page.title) {
@@ -33,8 +46,8 @@ export function PageView({ id, databases }: { id: string; databases: DatabaseInf
   return (
     <div className="page-view" key={page.id}>
       <div className="breadcrumb">
-        <a href={href({ name: "db", db: db.id })}>
-          {db.schema.icon} {db.schema.name}
+        <a href={href({ name: "db", db: rootDb.id })}>
+          {rootDb.schema.icon} {rootDb.schema.name}
         </a>
         {page.lineage.map((a) => (
           <span key={a.id}>
@@ -63,7 +76,8 @@ export function PageView({ id, databases }: { id: string; databases: DatabaseInf
               return;
             }
             bump();
-            go({ name: "db", db: db.id });
+            const parent = page.lineage[page.lineage.length - 1];
+            go(isDoc && parent ? { name: "page", id: parent.id } : { name: "db", db: db.id });
           }}
         >
           Delete
@@ -73,6 +87,9 @@ export function PageView({ id, databases }: { id: string; databases: DatabaseInf
         <EmojiInput value={page.icon} onChange={(icon) => api.updatePage(page.id, { icon }).then(bump)} />
         <input
           className="page-title"
+          // A fresh page from the sidebar: start by naming it.
+          autoFocus={isDoc && /^Untitled( \d+)?$/.test(page.title) && !page.body}
+          onFocus={(e) => isDoc && /^Untitled( \d+)?$/.test(page.title) && e.target.select()}
           value={title ?? page.title}
           onChange={(e) => setTitle(e.target.value)}
           onBlur={saveTitle}
@@ -88,7 +105,7 @@ export function PageView({ id, databases }: { id: string; databases: DatabaseInf
             <PropertyField db={db} page={page} propKey={k} className="prop-value" placeholder="Empty" />
           </div>
         ))}
-        {db.reverse.map((r) => (
+        {reverse.map((r) => (
           <div className="prop-row" key={r.key}>
             <div className="prop-label computed" title={`Pages in ${r.sourceDatabase} that link here`}>
               <span className="type-icon">↖</span> {r.name}
@@ -127,6 +144,12 @@ export function PageView({ id, databases }: { id: string; databases: DatabaseInf
       <Editor
         key={page.id}
         markdown={page.body}
+        // The new page goes inside this one, whatever it is (a page, a task, a project).
+        onNewPage={async () => {
+          const created = await api.createFreePage({ title: "Untitled", parent: page.id });
+          bump();
+          return created;
+        }}
         onSave={async (body) => {
           try {
             await api.updatePage(page.id, { body });

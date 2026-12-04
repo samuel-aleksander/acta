@@ -305,7 +305,8 @@ export function createMcpServer(vault: Vault, google?: GoogleSync): McpServer {
     "create_page",
     {
       title: "Create page",
-      description: "Create a page (row) in a database.",
+      description:
+        'Create a page (row) in a database. For a free-standing page (a document not tied to a project or task), use database "pages" (created on first use) and set properties.parent to the title of the page to put it in (any page: another page, a task, a project).',
       inputSchema: {
         database: z.string(),
         title: z.string(),

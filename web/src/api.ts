@@ -40,6 +40,7 @@ export const api = {
   setViews: (db: string, views: ViewDef[]) => call<DatabaseInfo>("PUT", `/databases/${enc(db)}/views`, { views }),
   pages: (db: string, view?: number) =>
     call<{ view?: ViewDef; pages: PageSummary[]; total: number }>("GET", `/databases/${enc(db)}/pages${view !== undefined ? `?view=${view}` : ""}`),
+  createFreePage: (input: { title: string; parent?: string; icon?: string }) => call<Page>("POST", "/pages", input),
   createPage: (db: string, input: { title: string; properties?: Record<string, unknown> }) => call<Page>("POST", `/databases/${enc(db)}/pages`, input),
   page: (id: string) => call<Page>("GET", `/pages/${enc(id)}`),
   updatePage: (id: string, input: { title?: string; icon?: string | null; properties?: Record<string, unknown>; body?: string }) =>

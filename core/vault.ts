@@ -31,7 +31,7 @@ import {
   validateSchema,
   validateView,
 } from "./schema.ts";
-import { ANY_DATABASE } from "./types.ts";
+import { ANY_DATABASE, PAGES_DB } from "./types.ts";
 import type {
   Actor,
   BacklogItem,
@@ -136,6 +136,8 @@ export class Vault extends EventEmitter {
     this.touched.clear();
     await this.loadAll();
     if (this.touched.size) this.git.record("external", "Assign ids to pages added outside Acta", [...this.touched]);
+    this.touched.clear();
+    if (await this.widenPagesParent()) this.git.record("user", "Let pages nest under any page (tasks, projects…)", [...this.touched]);
     // Changes that never got committed (app killed before its batch was saved).
     const leftover = await this.git.uncommittedPaths();
     if (leftover.length) this.git.record("user", "Save changes from the previous session", leftover);
@@ -482,8 +484,13 @@ export class Vault extends EventEmitter {
 
   getPage(id: string): Page {
     const p = this.requirePage(id);
-    const where = this.colorOf(p);
-    const lineage = where.group && where.group.id !== p.id ? [where.group, ...where.path] : [];
+    const db = this.requireDb(p.database);
+    let lineage: PageRef[];
+    if (db.schema.kind === "pages") lineage = this.parentChain(p, db);
+    else {
+      const where = this.colorOf(p);
+      lineage = where.group && where.group.id !== p.id ? [where.group, ...where.path] : [];
+    }
     return { ...this.summarize(p), body: p.body, path: relative(this.root, p.file).split(sep).join("/"), lineage };
   }
 
@@ -739,34 +746,128 @@ export class Vault extends EventEmitter {
     }
   }
 
-  createPage(dbId: string, input: PageInput, actor: Actor): Promise<Page> {
+  /** The free-standing pages database, if the vault has one. */
+  private pagesDb(): DbRecord | undefined {
+    return [...this.dbs.values()].find((d) => d.schema.kind === "pages");
+  }
+
+  /** Create the free-standing pages database (pages/) the first time it's needed. */
+  private async ensurePagesDb(actor: Actor): Promise<DbRecord> {
+    const existing = this.pagesDb();
+    if (existing) return existing;
+    if (this.dbs.has(PAGES_DB) || existsSync(join(this.root, PAGES_DB))) {
+      throw new ActaError(`A database or folder named "${PAGES_DB}" already exists; add \`kind: pages\` to its ${SCHEMA_FILE} to use it for pages.`, 409);
+    }
+    const schema = validateSchema(
+      {
+        name: "Pages",
+        icon: "📄",
+        kind: "pages",
+        // Any page: a free page can sit inside another one, or inside a task or project.
+        properties: { parent: { name: "Parent", type: "relation", database: ANY_DATABASE, reverse: "Sub-pages" } },
+        views: [{ name: "All pages", type: "table" }],
+      },
+    );
+    const db: DbRecord = { id: PAGES_DB, dir: join(this.root, PAGES_DB), schema };
+    await mkdir(db.dir, { recursive: true });
+    this.dbs.set(db.id, db);
+    await this.writeSchema(db);
+    this.changed({ kind: "database", database: db.id, actor }, "Created the Pages database");
+    return db;
+  }
+
+  /**
+   * Create a free-standing page (not a row of a project or task database), optionally
+   * inside another page. The Pages database is created on first use.
+   */
+  createFreePage(input: PageInput & { parent?: string }, actor: Actor): Promise<Page> {
     return this.run(actor, async () => {
-      const db = this.requireDb(dbId);
-      const { title, file } = this.uniqueFile(db, input.title || "Untitled");
-      const stamp = now();
-      const data: Record<string, unknown> = { id: newId() };
-      if (input.icon) data.icon = input.icon;
-      await this.applyProperties(db, data, input.properties ?? {});
-      // Give each new page (e.g. project) its own calendar color unless one was set.
-      const colorKey = this.colorKey(db);
-      if (colorKey && data[colorKey] === undefined) data[colorKey] = this.leastUsedColor(db, colorKey);
-      data.dateCreated = stamp;
-      data.dateModified = stamp;
-      const rec: PageRecord = {
-        id: data.id as string,
-        database: dbId,
-        title,
-        file,
-        data,
-        body: input.body ?? db.schema.template ?? "",
-        created: stamp,
-        updated: stamp,
-      };
-      this.pages.set(rec.id, rec);
-      await this.writePage(rec);
-      this.changed({ kind: "page", database: dbId, page: rec.id, actor }, `Created "${title}" in ${db.schema.name}`);
-      return this.getPage(rec.id);
+      const db = await this.ensurePagesDb(actor);
+      const parentKey = this.parentKey(db);
+      const properties = { ...(input.properties ?? {}) };
+      if (input.parent && parentKey) {
+        const parent = this.pages.get(input.parent) ?? this.findByTitle(undefined, linkTarget(input.parent) ?? input.parent);
+        if (!parent) throw new ActaError(`No page "${input.parent}" to put the new page in.`, 404);
+        properties[parentKey] = [parent.title];
+      }
+      return this.createPageIn(db, { ...input, properties }, actor);
     });
+  }
+
+  /** Pages database: the relation that nests its pages (Parent). */
+  private parentKey(db: DbRecord): string | undefined {
+    const relations = Object.entries(db.schema.properties).filter(([, d]) => d.type === "relation");
+    return (relations.find(([k]) => k === "parent") ?? relations.find(([, d]) => d.database === db.id || d.database === ANY_DATABASE))?.[0];
+  }
+
+  /** Vaults from before pages could nest under tasks: their Parent only linked other pages. */
+  private async widenPagesParent(): Promise<boolean> {
+    const db = this.pagesDb();
+    const key = db && this.parentKey(db);
+    if (!db || !key || db.schema.properties[key].database !== db.id) return false;
+    db.schema = { ...db.schema, properties: { ...db.schema.properties, [key]: { ...db.schema.properties[key], database: ANY_DATABASE } } };
+    await this.writeSchema(db);
+    return true;
+  }
+
+  /**
+   * Pages database: a page's ancestors through Parent, top first. Inside a task, the
+   * task's own place follows (project → task → page).
+   */
+  private parentChain(p: PageRecord, db: DbRecord): PageRef[] {
+    const key = this.parentKey(db);
+    const out: PageRef[] = [];
+    const seen = new Set([p.id]);
+    let cur = p;
+    while (key && out.length < 20) {
+      const v = cur.data[key];
+      const t = linkTarget(Array.isArray(v) ? v[0] : v);
+      const next = t ? this.findByTitle(scope(db.schema.properties[key].database), t) : undefined;
+      if (!next || seen.has(next.id)) break;
+      seen.add(next.id);
+      out.unshift(this.ref(next));
+      if (next.database !== db.id) {
+        const where = this.colorOf(next);
+        const above = where.group && where.group.id !== next.id ? [where.group, ...where.path] : [];
+        out.unshift(...above.filter((r) => !seen.has(r.id)));
+        break;
+      }
+      cur = next;
+    }
+    return out;
+  }
+
+  createPage(dbId: string, input: PageInput, actor: Actor): Promise<Page> {
+    if (dbId === PAGES_DB && !this.dbs.has(dbId)) return this.createFreePage(input, actor);
+    return this.run(actor, async () => this.createPageIn(this.requireDb(dbId), input, actor));
+  }
+
+  private async createPageIn(db: DbRecord, input: PageInput, actor: Actor): Promise<Page> {
+    const dbId = db.id;
+    const { title, file } = this.uniqueFile(db, input.title || "Untitled");
+    const stamp = now();
+    const data: Record<string, unknown> = { id: newId() };
+    if (input.icon) data.icon = input.icon;
+    await this.applyProperties(db, data, input.properties ?? {});
+    // Give each new page (e.g. project) its own calendar color unless one was set.
+    const colorKey = this.colorKey(db);
+    if (colorKey && data[colorKey] === undefined) data[colorKey] = this.leastUsedColor(db, colorKey);
+    data.dateCreated = stamp;
+    data.dateModified = stamp;
+    const rec: PageRecord = {
+      id: data.id as string,
+      database: dbId,
+      title,
+      file,
+      data,
+      body: input.body ?? db.schema.template ?? "",
+      created: stamp,
+      updated: stamp,
+    };
+    this.pages.set(rec.id, rec);
+    await this.writePage(rec);
+    this.changed({ kind: "page", database: dbId, page: rec.id, actor }, `Created "${title}" in ${db.schema.name}`);
+    return this.getPage(rec.id);
   }
 
   updatePage(id: string, input: PageInput, actor: Actor): Promise<Page> {

@@ -68,6 +68,24 @@ Draft three headline options first.
 - **Task keys follow [TaskNotes](https://github.com/callumalpass/tasknotes) conventions** (`status`, `projects`, `due`, `scheduled`, `timeEstimate`, `tags`), so its Obsidian plugin can read the same files.
 - **Files edited outside Acta** (Obsidian, VS Code, git pull) are picked up live.
 
+## Pages
+
+Not everything is a task. Use **＋** next to **Pages** in the sidebar to make a free-standing page (notes, docs, a reading list), and the **＋** on a page to add a page inside it. They show as a tree in the sidebar.
+
+Type **/page** in the text of any page (a page, a task, a project) to make a page inside it: it gets a link where you typed and opens right away. Pages inside a task or project are listed on that page under **Sub-pages**. `[[Title]]` links in page text are clickable.
+
+Pages are stored in `pages/` (created the first time you add one) and nest through their `parent` link:
+
+```markdown
+---
+id: mx8dc0md-529yxz
+parent:
+  - "[[Reading notes]]"
+---
+```
+
+The folder is a database like any other (`kind: pages` in its `_database.yaml`), so pages can have properties too. A page's parent can be any page (another page, a task, a project), and a task's Parent can be a page. Claude creates them with `create_page` and database `pages`.
+
 ## Layers
 
 Projects can have layers in between, e.g. **Job Applications → Acme → "Prepare for the technical interview"**:
