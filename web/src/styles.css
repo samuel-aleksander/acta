@@ -177,6 +177,8 @@ td.col-title:hover .open-hint { display: inline-block; }
 .field .placeholder { color: var(--faint); }
 .field .num { font-variant-numeric: tabular-nums; }
 .text-value { white-space: pre-wrap; word-break: break-word; }
+.text-area { display: block; width: 100%; resize: none; max-height: 50vh; font: inherit; line-height: 1.45; }
+.hint { margin-top: 4px; }
 .new-row td { border-bottom: 0; }
 .new-input { width: 100%; border: 0; background: none; outline: none; padding: 7px 8px; color: var(--text); font: inherit; }
 .new-input::placeholder { color: var(--faint); }

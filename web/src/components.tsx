@@ -239,7 +239,7 @@ export function PropertyField({
         {empty ? <span className="placeholder">{placeholder}</span> : <ValueView def={def} value={value} relations={page.relations[propKey]} />}
       </div>
       {pop.anchor && (
-        <Popover anchor={pop.anchor} onClose={pop.close} width={def.type === "time_blocks" ? 320 : def.type === "relation" || def.type === "multi_select" || def.type === "select" || def.type === "status" ? 300 : 260}>
+        <Popover anchor={pop.anchor} onClose={pop.close} width={def.type === "time_blocks" ? 320 : def.type === "text" ? 360 : def.type === "relation" || def.type === "multi_select" || def.type === "select" || def.type === "status" ? 300 : 260}>
           <ValueEditor db={db} def={def} propKey={propKey} page={page} value={value} onSave={save} onClose={pop.close} />
         </Popover>
       )}
@@ -287,6 +287,35 @@ function TextEditor({ def, value, onSave, onClose }: { def: PropertyDef; value: 
     if (text !== (value === undefined ? "" : String(value))) await onSave(def.type === "number" ? (text.trim() === "" ? null : Number(text)) : text);
     onClose();
   };
+  if (def.type === "text") {
+    // Shift+Enter for a new line; Enter saves, like the other fields.
+    return (
+      <div className="pad">
+        <textarea
+          autoFocus
+          className="input text-area"
+          rows={1}
+          value={text}
+          placeholder="Empty"
+          ref={(el) => {
+            if (!el) return;
+            el.style.height = "auto";
+            el.style.height = `${el.scrollHeight + 2}px`;
+          }}
+          onFocus={(e) => e.target.setSelectionRange(text.length, text.length)}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              void done();
+            }
+          }}
+          onBlur={done}
+        />
+        <div className="muted small hint">Shift+Enter for a new line</div>
+      </div>
+    );
+  }
   return (
     <div className="pad">
       <input
