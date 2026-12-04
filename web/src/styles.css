@@ -178,7 +178,12 @@ td.col-title:hover .open-hint { display: inline-block; }
 .field .num { font-variant-numeric: tabular-nums; }
 .text-value { white-space: pre-wrap; word-break: break-word; }
 .text-area { display: block; width: 100%; resize: none; max-height: 50vh; font: inherit; line-height: 1.45; }
-.hint { margin-top: 4px; }
+.text-area.rich { min-height: 32px; overflow-y: auto; white-space: pre-wrap; word-break: break-word; cursor: text; }
+.text-area.rich:empty::before { content: attr(data-placeholder); color: var(--faint); }
+.hint { margin-top: 6px; gap: 2px; align-items: center; }
+.hint .fmt { border: 0; background: none; color: var(--muted); width: 24px; height: 22px; border-radius: 4px; cursor: pointer; font-size: 13px; }
+.hint .fmt:hover { background: var(--bg-hover); color: var(--text); }
+.hint .hint-text { margin-left: auto; }
 .new-row td { border-bottom: 0; }
 .new-input { width: 100%; border: 0; background: none; outline: none; padding: 7px 8px; color: var(--text); font: inherit; }
 .new-input::placeholder { color: var(--faint); }

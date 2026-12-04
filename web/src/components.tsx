@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import { describeRule } from "../../core/recurrence.ts";
 import { notifyError, promptDialog } from "./dialogs.tsx";
 import { createPortal } from "react-dom";
+import { htmlToInlineMarkdown, inlineMarkdownToHtml } from "./richText.ts";
 import {
   ANY_DATABASE,
   api,
@@ -189,6 +190,8 @@ export function ValueView({ def, value, relations }: { def: PropertyDef; value: 
         </span>
       );
     }
+    case "text":
+      return <span className="text-value" dangerouslySetInnerHTML={{ __html: inlineMarkdownToHtml(String(value)) }} />;
     default:
       return <span className="text-value">{String(value)}</span>;
   }
@@ -287,35 +290,7 @@ function TextEditor({ def, value, onSave, onClose }: { def: PropertyDef; value: 
     if (text !== (value === undefined ? "" : String(value))) await onSave(def.type === "number" ? (text.trim() === "" ? null : Number(text)) : text);
     onClose();
   };
-  if (def.type === "text") {
-    // Shift+Enter for a new line; Enter saves, like the other fields.
-    return (
-      <div className="pad">
-        <textarea
-          autoFocus
-          className="input text-area"
-          rows={1}
-          value={text}
-          placeholder="Empty"
-          ref={(el) => {
-            if (!el) return;
-            el.style.height = "auto";
-            el.style.height = `${el.scrollHeight + 2}px`;
-          }}
-          onFocus={(e) => e.target.setSelectionRange(text.length, text.length)}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              void done();
-            }
-          }}
-          onBlur={done}
-        />
-        <div className="muted small hint">Shift+Enter for a new line</div>
-      </div>
-    );
-  }
+  if (def.type === "text") return <RichTextEditor value={value === undefined ? "" : String(value)} onSave={onSave} onClose={onClose} />;
   return (
     <div className="pad">
       <input
@@ -328,6 +303,80 @@ function TextEditor({ def, value, onSave, onClose }: { def: PropertyDef; value: 
         onKeyDown={(e) => e.key === "Enter" && done()}
         onBlur={done}
       />
+    </div>
+  );
+}
+
+/** Text properties: Shift+Enter for a new line, ⌘B / ⌘I / ⌘U for bold, italic and underline; Enter saves. */
+function RichTextEditor({ value, onSave, onClose }: { value: string; onSave: (v: unknown) => Promise<void>; onClose: () => void }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const saved = useRef(false);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.innerHTML = inlineMarkdownToHtml(value);
+    el.focus();
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    range.collapse(false);
+    const sel = window.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(range);
+  }, []);
+  const done = async () => {
+    if (saved.current || !ref.current) return;
+    saved.current = true;
+    const text = htmlToInlineMarkdown(ref.current);
+    if (text !== value) await onSave(text);
+    onClose();
+  };
+  const format = (cmd: "bold" | "italic" | "underline") => document.execCommand(cmd);
+  return (
+    <div className="pad">
+      <div
+        ref={ref}
+        className="input text-area rich"
+        contentEditable
+        suppressContentEditableWarning
+        role="textbox"
+        aria-multiline
+        data-placeholder="Empty"
+        onInput={(e) => {
+          // Keep :empty (and the placeholder) working once everything is deleted.
+          const el = e.currentTarget;
+          if (!el.textContent && el.querySelectorAll("br").length <= 1) el.innerHTML = "";
+        }}
+        onKeyDown={(e) => {
+          const mod = e.metaKey || e.ctrlKey;
+          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+            e.preventDefault();
+            void done();
+          } else if (e.key === "Enter" && e.shiftKey) {
+            e.preventDefault();
+            document.execCommand("insertLineBreak");
+          } else if (mod && !e.altKey && ["b", "i", "u"].includes(e.key.toLowerCase())) {
+            e.preventDefault();
+            format(({ b: "bold", i: "italic", u: "underline" } as const)[e.key.toLowerCase() as "b" | "i" | "u"]);
+          }
+        }}
+        onPaste={(e) => {
+          e.preventDefault();
+          document.execCommand("insertText", false, e.clipboardData.getData("text/plain"));
+        }}
+        onBlur={done}
+      />
+      <div className="row small muted hint">
+        <button type="button" className="fmt" title="Bold (⌘B)" onMouseDown={(e) => (e.preventDefault(), format("bold"))}>
+          <b>B</b>
+        </button>
+        <button type="button" className="fmt" title="Italic (⌘I)" onMouseDown={(e) => (e.preventDefault(), format("italic"))}>
+          <i>I</i>
+        </button>
+        <button type="button" className="fmt" title="Underline (⌘U)" onMouseDown={(e) => (e.preventDefault(), format("underline"))}>
+          <u>U</u>
+        </button>
+        <span className="hint-text">Shift+Enter for a new line</span>
+      </div>
     </div>
   );
 }
