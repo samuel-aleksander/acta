@@ -64,6 +64,11 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 1
 /* sidebar */
 .sidebar { width: 240px; flex-shrink: 0; background: var(--bg-side); border-right: 1px solid var(--border); display: flex; flex-direction: column; padding: 10px 6px; }
 .brand { font-weight: 600; padding: 6px 10px 14px; display: flex; gap: 8px; align-items: center; }
+.side-hide, .side-show { border: 0; background: none; color: var(--muted); cursor: pointer; border-radius: 4px; width: 24px; height: 24px; padding: 0; font-size: 16px; line-height: 1; }
+.side-hide { margin-left: auto; opacity: 0; }
+.sidebar:hover .side-hide, .side-hide:focus-visible { opacity: 1; }
+.side-hide:hover, .side-show:hover { background: var(--bg-active); color: var(--text); }
+.side-show { position: fixed; top: 10px; left: 10px; z-index: 20; background: var(--bg); }
 .side-label { font-size: 12px; color: var(--muted); padding: 6px 10px 4px; font-weight: 500; }
 .side-item { display: flex; align-items: center; gap: 8px; padding: 4px 10px; border-radius: 6px; text-decoration: none; cursor: pointer; border: 0; background: none; width: 100%; text-align: left; min-height: 30px; }
 .side-item:hover { background: var(--bg-hover); }

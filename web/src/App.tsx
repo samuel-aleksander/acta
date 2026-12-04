@@ -17,9 +17,39 @@ export function App() {
     if (route.name === "home" && databases?.length) go({ name: "db", db: databases[0].id });
   }, [route.name, databases]);
 
+  // Hide the sidebar (⌘\ / Ctrl+\ or its « button); remembered across reloads.
+  const [sideHidden, setSideHidden] = useState(() => localStorage.getItem(HIDDEN_KEY) === "1");
+  const setHidden = (hidden: boolean) => {
+    localStorage.setItem(HIDDEN_KEY, hidden ? "1" : "0");
+    setSideHidden(hidden);
+  };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "\\" && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault();
+        setSideHidden((h) => {
+          localStorage.setItem(HIDDEN_KEY, h ? "0" : "1");
+          return !h;
+        });
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   return (
     <div className="app">
-      <Sidebar databases={databases ?? []} active={route.name === "db" ? route.db : route.name === "calendar" ? "#calendar" : undefined} />
+      {sideHidden ? (
+        <button className="side-show" title="Show sidebar (⌘\)" onClick={() => setHidden(false)}>
+          »
+        </button>
+      ) : (
+        <Sidebar
+          databases={databases ?? []}
+          active={route.name === "db" ? route.db : route.name === "calendar" ? "#calendar" : undefined}
+          onHide={() => setHidden(true)}
+        />
+      )}
       <main className="main">
         {error && <div className="error">Can't reach the Acta server: {error}</div>}
         {databases && route.name === "db" && <DatabaseView key={route.db} dbId={route.db} viewIndex={route.view} databases={databases} />}
@@ -31,12 +61,17 @@ export function App() {
   );
 }
 
-function Sidebar({ databases, active }: { databases: DatabaseInfo[]; active?: string }) {
+const HIDDEN_KEY = "acta.sidebar.hidden";
+
+function Sidebar({ databases, active, onHide }: { databases: DatabaseInfo[]; active?: string; onHide: () => void }) {
   const pop = usePopover();
   return (
     <aside className="sidebar">
       <div className="brand">
         <span className="brand-mark">📜</span> Acta
+        <button className="side-hide" title="Hide sidebar (⌘\)" onClick={onHide}>
+          «
+        </button>
       </div>
       <a href={href({ name: "calendar" })} className={`side-item${active === "#calendar" ? " active" : ""}`}>
         <span className="side-icon">📅</span>
