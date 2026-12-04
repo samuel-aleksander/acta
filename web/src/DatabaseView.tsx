@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { confirmDialog, notifyError } from "./dialogs.tsx";
 import { api, propName, type DatabaseInfo, type Filter, type FilterOp, type PageRef, type PageSummary, type ViewDef } from "./api.ts";
 import { EmojiInput, goPage, PageLink, Popover, PropertyField, TYPE_ICONS, useDocumentTitle, usePopover } from "./components.tsx";
@@ -30,6 +30,15 @@ export function DatabaseView({ dbId, viewIndex = 0, databases }: { dbId: string;
     } catch (e) {
       notifyError((e as Error).message);
     }
+  };
+
+  const saveView = async (next: ViewDef) => {
+    try {
+      await api.setViews(db.id, db.schema.views.map((v, i) => (i === vi ? next : v)));
+    } catch (e) {
+      notifyError((e as Error).message);
+    }
+    bump();
   };
 
   return (
@@ -71,9 +80,9 @@ export function DatabaseView({ dbId, viewIndex = 0, databases }: { dbId: string;
       </div>
       {error && <div className="error">{error}</div>}
       {view.type === "board" ? (
-        <BoardView db={db} view={view} pages={pages} onCreate={createPage} />
+        <BoardView db={db} view={view} pages={pages} onCreate={createPage} onSaveView={saveView} />
       ) : (
-        <TableView db={db} view={view} pages={pages} databases={databases} onCreate={createPage} />
+        <TableView db={db} view={view} pages={pages} databases={databases} onCreate={createPage} onSaveView={saveView} />
       )}
       {addView.anchor && <AddViewMenu db={db} anchor={addView.anchor} onClose={addView.close} />}
       {settings.anchor && <ViewSettings db={db} viewIndex={vi} anchor={settings.anchor} onClose={settings.close} />}
@@ -81,7 +90,52 @@ export function DatabaseView({ dbId, viewIndex = 0, databases }: { dbId: string;
   );
 }
 
+// ------------------------------------------------------------------ ordering
+
+/**
+ * The view's new manual order after dropping `dragId` before or after `targetId`.
+ * Works on the whole order, so pages a filter hides keep their place.
+ */
+function reorderedIds(view: ViewDef, shown: PageSummary[], dragId: string, targetId: string, after: boolean): string[] {
+  // A sorted view starts its manual order from what's on screen.
+  const ids = view.sort?.length ? shown.map((p) => p.id) : [...(view.order ?? [])];
+  for (const p of shown) if (!ids.includes(p.id)) ids.push(p.id);
+  const rest = ids.filter((id) => id !== dragId);
+  const at = rest.indexOf(targetId);
+  rest.splice(at < 0 ? rest.length : at + (after ? 1 : 0), 0, dragId);
+  return rest;
+}
+
+/** Saves a dragged order, asking first if that means dropping the view's sort. */
+async function saveOrder(db: DatabaseInfo, view: ViewDef, order: string[], onSaveView: (v: ViewDef) => Promise<void>): Promise<boolean> {
+  if (view.sort?.length) {
+    const by = view.sort.map((x) => (x.property === "title" ? "Name" : propName(x.property, db.schema.properties[x.property]))).join(", ");
+    const ok = await confirmDialog(`This view is sorted by ${by}. Remove the sort to keep the order you drag pages into?`, { confirmLabel: "Remove sort" });
+    if (!ok) return false;
+  }
+  const { sort: _sort, ...rest } = view;
+  await onSaveView({ ...rest, order });
+  return true;
+}
+
+/** Shows pages in a just-dropped order until the saved order comes back from the server. */
+function useOptimisticOrder(pages: PageSummary[]) {
+  const [order, setOrder] = useState<string[] | null>(null);
+  useEffect(() => setOrder(null), [pages]);
+  const shown = order ? [...pages].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id)) : pages;
+  return { shown, setOrder };
+}
+
+const dropSide = (e: React.DragEvent, axis: "x" | "y") => {
+  const r = e.currentTarget.getBoundingClientRect();
+  return axis === "x" ? e.clientX > r.left + r.width / 2 : e.clientY > r.top + r.height / 2;
+};
+
 // ------------------------------------------------------------------ table
+
+const TITLE_WIDTH = 260;
+const COLUMN_WIDTH = 180;
+const ADD_WIDTH = 40;
 
 function TableView({
   db,
@@ -89,12 +143,14 @@ function TableView({
   pages,
   databases,
   onCreate,
+  onSaveView,
 }: {
   db: DatabaseInfo;
   view: ViewDef;
   pages: PageSummary[];
   databases: DatabaseInfo[];
   onCreate: (title: string) => Promise<unknown>;
+  onSaveView: (v: ViewDef) => Promise<void>;
 }) {
   const keys = view.columns ?? Object.keys(db.schema.properties);
   const [menu, setMenu] = useState<{ key: string; anchor: DOMRect } | null>(null);
@@ -103,17 +159,106 @@ function TableView({
   // Free pages inside a task show on the task's page, not as a table column.
   const freePages = new Set(databases.filter((d) => d.schema.kind === "pages" && d.id !== db.id).map((d) => d.id));
   const reverse = db.reverse.filter((r) => !freePages.has(r.sourceDatabase));
+
+  // Column widths: dragged live, saved in the view on release.
+  const [resizing, setResizing] = useState<Record<string, number> | null>(null);
+  const widthsKey = JSON.stringify(view.widths ?? {});
+  useEffect(() => setResizing(null), [widthsKey]);
+  const width = (k: string) => resizing?.[k] ?? view.widths?.[k] ?? (k === "title" ? TITLE_WIDTH : COLUMN_WIDTH);
+  const startResize = (e: React.MouseEvent, k: string) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const x0 = e.clientX;
+    const w0 = width(k);
+    let w = w0;
+    document.body.classList.add("col-resizing");
+    const move = (ev: MouseEvent) => {
+      w = Math.max(60, Math.min(1200, w0 + ev.clientX - x0));
+      setResizing((r) => ({ ...r, [k]: w }));
+    };
+    const up = () => {
+      window.removeEventListener("mousemove", move);
+      window.removeEventListener("mouseup", up);
+      document.body.classList.remove("col-resizing");
+      if (w !== w0) void onSaveView({ ...view, widths: { ...view.widths, [k]: Math.round(w) } });
+      else setResizing(null);
+    };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+  };
+  const resizer = (k: string) => (
+    <span className="col-resize" title="Drag to resize" draggable={false} onClick={(e) => e.stopPropagation()} onMouseDown={(e) => startResize(e, k)} />
+  );
+  const tableWidth = width("title") + keys.reduce((sum, k) => sum + width(k), 0) + reverse.length * COLUMN_WIDTH + ADD_WIDTH;
+
+  // Dragging column headers to reorder properties.
+  const [colDrag, setColDrag] = useState<{ key: string; over?: string; after?: boolean } | null>(null);
+  const dropColumn = (target: string, after: boolean) => {
+    if (!colDrag || colDrag.key === target) return setColDrag(null);
+    const rest = keys.filter((k) => k !== colDrag.key);
+    rest.splice(rest.indexOf(target) + (after ? 1 : 0), 0, colDrag.key);
+    setColDrag(null);
+    void onSaveView({ ...view, columns: rest });
+  };
+
+  // Dragging rows (by their handle) to reorder pages.
+  const { shown, setOrder } = useOptimisticOrder(pages);
+  const [rowDrag, setRowDrag] = useState<{ id: string; over?: string; after?: boolean } | null>(null);
+  const dropRow = async (target: string, after: boolean) => {
+    const id = rowDrag?.id;
+    setRowDrag(null);
+    if (!id || id === target) return;
+    const order = reorderedIds(view, shown, id, target, after);
+    setOrder(order);
+    if (!(await saveOrder(db, view, order, onSaveView))) setOrder(null);
+  };
+
   return (
     <div className="table-wrap">
-      <table className="table">
+      <table className="table" style={{ width: tableWidth }}>
+        <colgroup>
+          <col style={{ width: width("title") }} />
+          {keys.map((k) => (
+            <col key={k} style={{ width: width(k) }} />
+          ))}
+          {reverse.map((r) => (
+            <col key={r.key} style={{ width: COLUMN_WIDTH }} />
+          ))}
+          <col />
+        </colgroup>
         <thead>
           <tr>
             <th className="col-title">
               <span className="type-icon">{TYPE_ICONS.title}</span> Name
+              {resizer("title")}
             </th>
             {keys.map((k) => (
-              <th key={k} onClick={(e) => setMenu({ key: k, anchor: e.currentTarget.getBoundingClientRect() })}>
-                <span className="type-icon">{TYPE_ICONS[db.schema.properties[k]?.type]}</span> {propName(k, db.schema.properties[k])}
+              <th
+                key={k}
+                draggable
+                className={colDrag?.over === k ? (colDrag.after ? "drop-after" : "drop-before") : colDrag?.key === k ? "dragging" : ""}
+                onClick={(e) => setMenu({ key: k, anchor: e.currentTarget.getBoundingClientRect() })}
+                onDragStart={(e) => {
+                  e.dataTransfer.effectAllowed = "move";
+                  e.dataTransfer.setData("text/acta-column", k);
+                  setColDrag({ key: k });
+                }}
+                onDragOver={(e) => {
+                  if (!colDrag) return;
+                  e.preventDefault();
+                  const after = dropSide(e, "x");
+                  if (colDrag.over !== k || colDrag.after !== after) setColDrag({ ...colDrag, over: k, after });
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  dropColumn(k, dropSide(e, "x"));
+                }}
+                onDragEnd={() => setColDrag(null)}
+              >
+                <span className="th-label">
+                  <span className="type-icon">{TYPE_ICONS[db.schema.properties[k]?.type]}</span> {propName(k, db.schema.properties[k])}
+                </span>
+                {resizer(k)}
               </th>
             ))}
             {reverse.map((r) => (
@@ -127,9 +272,38 @@ function TableView({
           </tr>
         </thead>
         <tbody>
-          {pages.map((p) => (
-            <tr key={p.id}>
+          {shown.map((p) => (
+            <tr
+              key={p.id}
+              className={rowDrag?.over === p.id ? (rowDrag.after ? "drop-after" : "drop-before") : rowDrag?.id === p.id ? "dragging" : ""}
+              onDragOver={(e) => {
+                if (!rowDrag) return;
+                e.preventDefault();
+                const after = dropSide(e, "y");
+                if (rowDrag.over !== p.id || rowDrag.after !== after) setRowDrag({ ...rowDrag, over: p.id, after });
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                void dropRow(p.id, dropSide(e, "y"));
+              }}
+            >
               <td className="col-title" onClick={() => goPage(p.id)}>
+                <span
+                  className="row-handle"
+                  draggable
+                  title="Drag to reorder"
+                  onClick={(e) => e.stopPropagation()}
+                  onDragStart={(e) => {
+                    e.dataTransfer.effectAllowed = "move";
+                    e.dataTransfer.setData("text/acta-row", p.id);
+                    const row = e.currentTarget.closest("tr");
+                    if (row) e.dataTransfer.setDragImage(row, 20, 16);
+                    setRowDrag({ id: p.id });
+                  }}
+                  onDragEnd={() => setRowDrag(null)}
+                >
+                  ⋮⋮
+                </span>
                 <span className="row-icon">{p.icon ?? "📄"}</span>
                 <span className="row-title">{p.title}</span>
                 <span className="open-hint">Open</span>
@@ -190,13 +364,17 @@ function BoardView({
   view,
   pages,
   onCreate,
+  onSaveView,
 }: {
   db: DatabaseInfo;
   view: ViewDef;
   pages: PageSummary[];
   onCreate: (title: string, props?: Record<string, unknown>) => Promise<unknown>;
+  onSaveView: (v: ViewDef) => Promise<void>;
 }) {
   const { bump } = useLive();
+  const { shown, setOrder } = useOptimisticOrder(pages);
+  const [cardDrag, setCardDrag] = useState<{ id: string; over?: string; after?: boolean } | null>(null);
   const groupKey = view.groupBy!;
   const def = db.schema.properties[groupKey];
   const [dragOver, setDragOver] = useState<string | null>(null);
@@ -206,6 +384,7 @@ function BoardView({
   const columns = [...(def.options ?? []).map((o) => ({ value: o.value, label: o.label ?? o.value, color: o.color })), { value: "", label: `No ${propName(groupKey, def)}`, color: undefined }];
   const cardProps = (view.columns ?? Object.keys(db.schema.properties)).filter((k) => k !== groupKey).slice(0, 4);
   const move = async (pageId: string, value: string) => {
+    if (String(pages.find((p) => p.id === pageId)?.properties[groupKey] ?? "") === value) return;
     try {
       await api.updatePage(pageId, { properties: { [groupKey]: value || null } });
     } catch (e) {
@@ -213,10 +392,20 @@ function BoardView({
     }
     bump();
   };
+  // Dropped on a card: lands before or after it, in that card's column.
+  const dropCard = async (target: PageSummary, after: boolean) => {
+    const id = cardDrag?.id;
+    setCardDrag(null);
+    if (!id || id === target.id) return;
+    const order = reorderedIds(view, shown, id, target.id, after);
+    setOrder(order);
+    await move(id, String(target.properties[groupKey] ?? ""));
+    if (!(await saveOrder(db, view, order, onSaveView))) setOrder(null);
+  };
   return (
     <div className="board">
       {columns.map((col) => {
-        const items = pages.filter((p) => String(p.properties[groupKey] ?? "") === col.value);
+        const items = shown.filter((p) => String(p.properties[groupKey] ?? "") === col.value);
         if (col.value === "" && items.length === 0) return null;
         return (
           <div
@@ -229,6 +418,7 @@ function BoardView({
             onDragLeave={() => setDragOver(null)}
             onDrop={(e) => {
               setDragOver(null);
+              setCardDrag(null);
               const id = e.dataTransfer.getData("text/acta-page");
               if (id) void move(id, col.value);
             }}
@@ -240,9 +430,26 @@ function BoardView({
             {items.map((p) => (
               <div
                 key={p.id}
-                className="card"
+                className={`card${cardDrag?.over === p.id ? (cardDrag.after ? " drop-after" : " drop-before") : cardDrag?.id === p.id ? " dragging" : ""}`}
                 draggable
-                onDragStart={(e) => e.dataTransfer.setData("text/acta-page", p.id)}
+                onDragStart={(e) => {
+                  e.dataTransfer.setData("text/acta-page", p.id);
+                  setCardDrag({ id: p.id });
+                }}
+                onDragEnd={() => setCardDrag(null)}
+                onDragOver={(e) => {
+                  if (!cardDrag) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setDragOver(null);
+                  const after = dropSide(e, "y");
+                  if (cardDrag.over !== p.id || cardDrag.after !== after) setCardDrag({ ...cardDrag, over: p.id, after });
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  void dropCard(p, dropSide(e, "y"));
+                }}
                 onClick={() => goPage(p.id)}
               >
                 <div className="card-title">

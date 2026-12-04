@@ -101,6 +101,16 @@ export function validateView(v: ViewDef, schema: DatabaseSchema): ViewDef {
   if (v.columns) view.columns = v.columns.filter((c) => c !== "title" && known(c));
   if (v.filter?.length) view.filter = v.filter.filter((f) => f && known(f.property));
   if (v.sort?.length) view.sort = v.sort.filter((s) => s && known(s.property)).map((s) => ({ property: s.property, direction: s.direction === "desc" ? "desc" : "asc" }));
+  if (v.widths && typeof v.widths === "object") {
+    const widths = Object.entries(v.widths)
+      .filter(([k, w]) => known(k) && Number.isFinite(Number(w)))
+      .map(([k, w]) => [k, Math.min(1200, Math.max(60, Math.round(Number(w))))] as const);
+    if (widths.length) view.widths = Object.fromEntries(widths);
+  }
+  if (Array.isArray(v.order)) {
+    const order = [...new Set(v.order.map(String))];
+    if (order.length) view.order = order;
+  }
   return view;
 }
 

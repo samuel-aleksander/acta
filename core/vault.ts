@@ -478,6 +478,7 @@ export class Vault extends EventEmitter {
     const pages = applyQuery(all, db.schema, {
       filter: [...(view?.filter ?? []), ...(opts.filter ?? [])],
       sort: opts.sort?.length ? opts.sort : view?.sort,
+      order: view?.order,
     });
     return { view, pages: opts.limit ? pages.slice(0, opts.limit) : pages, total: pages.length };
   }
@@ -580,7 +581,12 @@ export class Vault extends EventEmitter {
       for (let i = 2; key in db.schema.properties || RESERVED_KEYS.has(key); i++) key = `${base}${i}`;
       const { key: _k, ...def } = input;
       const prop = validateProperty(key, { ...def, name: input.name }, new Set(this.dbs.keys()));
-      db.schema = { ...db.schema, properties: { ...db.schema.properties, [key]: prop } };
+      db.schema = {
+        ...db.schema,
+        properties: { ...db.schema.properties, [key]: prop },
+        // Views that list their columns (e.g. after reordering them) show the new one too.
+        views: db.schema.views.map((v) => (v.columns ? { ...v, columns: [...v.columns, key] } : v)),
+      };
       await this.writeSchema(db);
       this.changed({ kind: "database", database: dbId, actor }, `Added property "${input.name}" to ${db.schema.name}`);
       return { key, database: this.databaseInfo(db) };
@@ -684,7 +690,13 @@ export class Vault extends EventEmitter {
   setViews(dbId: string, views: ViewDef[], actor: Actor): Promise<DatabaseInfo> {
     return this.run(actor, async () => {
       const db = this.requireDb(dbId);
+      const ids = new Set([...this.pages.values()].filter((p) => p.database === dbId).map((p) => p.id));
       const next = views.map((v) => validateView(v, db.schema));
+      // Forget pages that no longer exist, so the order doesn't grow forever.
+      for (const v of next) {
+        if (v.order) v.order = v.order.filter((id) => ids.has(id));
+        if (!v.order?.length) delete v.order;
+      }
       db.schema = { ...db.schema, views: next.length ? next : [{ name: "Table", type: "table" }] };
       await this.writeSchema(db);
       this.changed({ kind: "database", database: dbId, actor }, `Updated views of ${db.schema.name}`);

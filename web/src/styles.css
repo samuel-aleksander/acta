@@ -156,15 +156,29 @@ select.input { padding: 4px 6px; }
 .tab.active { color: var(--text); border-bottom-color: var(--text); font-weight: 500; }
 
 .table-wrap { overflow-x: auto; }
-.table { border-collapse: collapse; min-width: 100%; }
-.table th, .table td { border: 1px solid var(--border); border-left: 0; text-align: left; vertical-align: top; padding: 0; }
+.table { border-collapse: collapse; min-width: 100%; table-layout: fixed; }
+.table th, .table td { border: 1px solid var(--border); border-left: 0; text-align: left; vertical-align: top; padding: 0; overflow: hidden; }
 .table tr > :last-child { border-right: 0; }
-.table th { font-weight: 400; color: var(--muted); padding: 6px 8px; cursor: pointer; white-space: nowrap; min-width: 140px; }
+.table th { font-weight: 400; color: var(--muted); padding: 6px 8px; cursor: pointer; white-space: nowrap; position: relative; text-overflow: ellipsis; }
 .table th:hover { background: var(--bg-hover); }
 .table th.computed { cursor: default; font-style: italic; }
-.table th.col-add { min-width: 40px; text-align: center; }
+.table th.col-add { text-align: center; }
+.th-label { display: block; overflow: hidden; text-overflow: ellipsis; }
+.col-resize { position: absolute; top: 0; right: -1px; width: 7px; height: 100%; cursor: col-resize; z-index: 1; }
+.col-resize:hover, body.col-resizing .col-resize:active { background: var(--accent); opacity: 0.5; }
+body.col-resizing { cursor: col-resize; user-select: none; }
+.table th.dragging, .table tr.dragging, .card.dragging { opacity: 0.4; }
+.table th.drop-before { box-shadow: inset 3px 0 0 var(--accent); }
+.table th.drop-after { box-shadow: inset -3px 0 0 var(--accent); }
+.table tr.drop-before > td { box-shadow: inset 0 3px 0 var(--accent); }
+.table tr.drop-after > td { box-shadow: inset 0 -3px 0 var(--accent); }
+.card.drop-before { box-shadow: 0 -3px 0 var(--accent); }
+.card.drop-after { box-shadow: 0 3px 0 var(--accent); }
+.row-handle { position: absolute; left: -2px; top: 7px; width: 16px; color: var(--faint); font-size: 11px; letter-spacing: -2px; cursor: grab; opacity: 0; user-select: none; }
+td.col-title:hover .row-handle { opacity: 1; }
+.row-handle:hover { color: var(--text); }
 .table thead tr { border-top: 0; }
-.col-title { min-width: 260px !important; cursor: pointer; padding: 6px 8px !important; position: relative; }
+.col-title { cursor: pointer; padding: 6px 8px 6px 16px !important; position: relative; white-space: nowrap; text-overflow: ellipsis; }
 td.col-title:hover { background: var(--bg-hover); }
 .row-icon { margin-right: 6px; }
 .row-title { font-weight: 500; }

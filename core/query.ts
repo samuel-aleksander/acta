@@ -70,9 +70,14 @@ function sortKey(page: PageSummary, property: string, schema: DatabaseSchema): s
 export function applyQuery(
   pages: PageSummary[],
   schema: DatabaseSchema,
-  opts: { filter?: Filter[]; sort?: Sort[] },
+  opts: { filter?: Filter[]; sort?: Sort[]; order?: string[] },
 ): PageSummary[] {
   let out = pages.filter((p) => (opts.filter ?? []).every((f) => matches(p, f)));
+  // A manual (dragged) order applies when nothing sorts the view; pages not in it go last.
+  if (!opts.sort?.length && opts.order?.length) {
+    const rank = new Map(opts.order.map((id, i) => [id, i]));
+    return [...out].sort((a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity) || a.created.localeCompare(b.created) || a.title.localeCompare(b.title));
+  }
   const sorts = opts.sort?.length ? opts.sort : [{ property: "created", direction: "asc" as const }];
   out = [...out].sort((a, b) => {
     for (const s of sorts) {

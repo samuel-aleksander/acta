@@ -91,6 +91,10 @@ export interface ViewDef {
   columns?: string[];
   filter?: Filter[];
   sort?: Sort[];
+  /** Column widths in pixels, by property key ("title" for Name). */
+  widths?: Record<string, number>;
+  /** Page ids in the order they were dragged into. Used when the view has no sort. */
+  order?: string[];
 }
 
 /** Contents of `<database folder>/_database.yaml`. */
