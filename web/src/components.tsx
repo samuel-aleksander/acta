@@ -21,6 +21,14 @@ import { go } from "./router.ts";
 
 // ------------------------------------------------------------------ popover
 
+/** Shows `name` in the browser tab while the view is open ("Acta" until it is known). */
+export function useDocumentTitle(name: string | undefined) {
+  useEffect(() => {
+    document.title = name?.trim() || "Acta";
+  }, [name]);
+  useEffect(() => () => void (document.title = "Acta"), []);
+}
+
 export function Popover({
   anchor,
   onClose,

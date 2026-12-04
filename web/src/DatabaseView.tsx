@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { confirmDialog, notifyError } from "./dialogs.tsx";
 import { api, propName, type DatabaseInfo, type Filter, type FilterOp, type PageRef, type PageSummary, type ViewDef } from "./api.ts";
-import { EmojiInput, goPage, PageLink, Popover, PropertyField, TYPE_ICONS, usePopover } from "./components.tsx";
+import { EmojiInput, goPage, PageLink, Popover, PropertyField, TYPE_ICONS, useDocumentTitle, usePopover } from "./components.tsx";
 import { useLive, useLiveQuery } from "./live.tsx";
 import { AddPropertyMenu, PropertyMenu } from "./PropertyMenus.tsx";
 import { go } from "./router.ts";
@@ -14,6 +14,7 @@ export function DatabaseView({ dbId, viewIndex = 0, databases }: { dbId: string;
   const [name, setName] = useState<string | null>(null);
   const addView = usePopover();
   const settings = usePopover();
+  useDocumentTitle(db?.schema.name);
   if (!db) return <div className="empty">Database “{dbId}” not found.</div>;
   const view = db.schema.views[vi];
   const pages = data?.pages ?? [];

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { confirmDialog, notifyError, promptDialog } from "./dialogs.tsx";
 import { api, propName, type DatabaseInfo } from "./api.ts";
-import { EmojiInput, goPage, PageLink, PropertyField, TYPE_ICONS, formatDate, usePopover } from "./components.tsx";
+import { EmojiInput, goPage, PageLink, PropertyField, TYPE_ICONS, formatDate, useDocumentTitle, usePopover } from "./components.tsx";
 import { Editor } from "./Editor.tsx";
 import { useLive, useLiveQuery } from "./live.tsx";
 import { AddPropertyMenu, PropertyMenu } from "./PropertyMenus.tsx";
@@ -13,6 +13,7 @@ export function PageView({ id, databases }: { id: string; databases: DatabaseInf
   const [title, setTitle] = useState<string | null>(null);
   const [menu, setMenu] = useState<{ key: string; anchor: DOMRect } | null>(null);
   const add = usePopover();
+  useDocumentTitle(page?.title);
   // Opened by title (a [[link]] in page text): switch the address to the page's id.
   useEffect(() => {
     if (page && page.id !== id) window.location.replace(href({ name: "page", id: page.id }));

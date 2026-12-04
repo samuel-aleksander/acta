@@ -19,7 +19,7 @@ import {
   type GoogleStatus,
   type PageRef,
 } from "./api.ts";
-import { formatBlock, formatDate, goPage, Popover } from "./components.tsx";
+import { formatBlock, formatDate, goPage, Popover, useDocumentTitle } from "./components.tsx";
 import { useLive, useLiveQuery } from "./live.tsx";
 
 const GROUP_KEY = "acta.calendar.group";
@@ -54,6 +54,7 @@ async function attempt(fn: () => Promise<unknown>, onError?: () => void) {
 
 export function CalendarView({ databases }: { databases: DatabaseInfo[] }) {
   const { bump } = useLive();
+  useDocumentTitle("Calendar");
   const { data: setup } = useLiveQuery(() => api.calendarSetup(), []);
   const [group, setGroup] = useState<string | undefined>(() => readPref(GROUP_KEY));
   const [range, setRange] = useState<{ from: string; to: string } | null>(null);
