@@ -23,17 +23,24 @@ function useDarkMode(): boolean {
 const PAGE_HREF = "#/page/";
 // Group 1 keeps a heading part ([[Page#Section]]) so it survives saving.
 const WIKILINK = /\[\[([^\]|]+)(?:\|([^\]]*))?\]\]/g;
-const PAGE_MD_LINK = /\[([^\]]*)\]\(#\/page\/([^)\s]+)\)/g;
+// The target may hold backslash escapes (\( \)) that the markdown writer added.
+const PAGE_MD_LINK = /\[([^\]]*)\]\(#\/page\/((?:\\.|[^)\s\\])+)\)/g;
+
+// encodeURIComponent leaves ( ) ! ' * as they are; the markdown writer would
+// escape the parentheses, so encode them all and the href needs no escaping.
+function pageHref(title: string): string {
+  return PAGE_HREF + encodeURIComponent(title).replace(/[()!'*]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
+}
 
 function wikiToMarkdown(md: string): string {
-  return md.replace(WIKILINK, (_m, title: string, alias?: string) => `[${alias || title}](${PAGE_HREF}${encodeURIComponent(title.trim())})`);
+  return md.replace(WIKILINK, (_m, title: string, alias?: string) => `[${alias || title}](${pageHref(title.trim())})`);
 }
 
 function markdownToWiki(md: string): string {
   return md.replace(PAGE_MD_LINK, (m, text: string, target: string) => {
     let title: string;
     try {
-      title = decodeURIComponent(target);
+      title = decodeURIComponent(target.replace(/\\(.)/g, "$1"));
     } catch {
       return m;
     }
@@ -129,7 +136,7 @@ export function Editor({
   const newPage = async () => {
     if (!onNewPage) return;
     const page = await onNewPage();
-    editor.insertInlineContent([{ type: "link", href: PAGE_HREF + encodeURIComponent(page.title), content: page.title }]);
+    editor.insertInlineContent([{ type: "link", href: pageHref(page.title), content: page.title }]);
     dirty.current = true;
     await flush(); // the link is saved before we leave for the new page
     go({ name: "page", id: page.id });
