@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { BlockNoteSchema, defaultBlockSpecs, filterSuggestionItems, insertOrUpdateBlockForSlashMenu } from "@blocknote/core";
+import { filterSuggestionItems, insertOrUpdateBlockForSlashMenu } from "@blocknote/core";
 import { getDefaultReactSlashMenuItems, SuggestionMenuController, useCreateBlockNote } from "@blocknote/react";
 import { BlockNoteView } from "@blocknote/mantine";
-import { calloutBlock, calloutToMarkdown, splitCallouts } from "./Callout.tsx";
 import { go } from "./router.ts";
+import { blocksToMarkdown, markdownToBlocks, PAGE_HREF, pageHref, schema } from "./pageMarkdown.ts";
 import "@blocknote/core/fonts/inter.css";
 import "@blocknote/mantine/style.css";
 
@@ -16,76 +16,6 @@ function useDarkMode(): boolean {
     return () => mq.removeEventListener("change", on);
   }, []);
   return dark;
-}
-
-// Pages link to each other with [[Title]] (rename-safe, Obsidian-compatible). BlockNote
-// doesn't know that syntax, so the editor shows them as links to #/page/<Title>.
-const PAGE_HREF = "#/page/";
-// Group 1 keeps a heading part ([[Page#Section]]) so it survives saving.
-const WIKILINK = /\[\[([^\]|]+)(?:\|([^\]]*))?\]\]/g;
-// The target may hold backslash escapes (\( \)) that the markdown writer added.
-const PAGE_MD_LINK = /\[([^\]]*)\]\(#\/page\/((?:\\.|[^)\s\\])+)\)/g;
-
-// encodeURIComponent leaves ( ) ! ' * as they are; the markdown writer would
-// escape the parentheses, so encode them all and the href needs no escaping.
-function pageHref(title: string): string {
-  return PAGE_HREF + encodeURIComponent(title).replace(/[()!'*]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase());
-}
-
-function wikiToMarkdown(md: string): string {
-  return md.replace(WIKILINK, (_m, title: string, alias?: string) => `[${alias || title}](${pageHref(title.trim())})`);
-}
-
-function markdownToWiki(md: string): string {
-  return md.replace(PAGE_MD_LINK, (m, text: string, target: string) => {
-    let title: string;
-    try {
-      title = decodeURIComponent(target.replace(/\\(.)/g, "$1"));
-    } catch {
-      return m;
-    }
-    return text && text !== title ? `[[${title}|${text}]]` : `[[${title}]]`;
-  });
-}
-
-const schema = BlockNoteSchema.create({ blockSpecs: { ...defaultBlockSpecs, callout: calloutBlock() } });
-type Doc = typeof schema.BlockNoteEditor;
-type DocBlock = Doc["document"][number];
-type DocPartialBlock = Parameters<Doc["insertBlocks"]>[0][number];
-
-/** Page markdown to blocks; Obsidian callouts become callout blocks. */
-function markdownToBlocks(editor: Doc, md: string): DocPartialBlock[] {
-  return splitCallouts(md).flatMap((seg): DocPartialBlock[] => {
-    const blocks = editor.tryParseMarkdownToBlocks(wikiToMarkdown(seg.text));
-    if (seg.kind === "md") return blocks;
-    // A callout holds one run of text: its paragraphs are joined by line breaks.
-    const content = blocks.flatMap((b, i) => [
-      ...(i ? [{ type: "text" as const, text: "\n", styles: {} }] : []),
-      ...(Array.isArray(b.content) ? b.content : []),
-    ]);
-    return [{ type: "callout" as const, props: { kind: seg.type }, content }];
-  });
-}
-
-/** Blocks back to page markdown, writing callouts as Obsidian callouts. */
-function blocksToMarkdown(editor: Doc, blocks: DocBlock[]): string {
-  const parts: string[] = [];
-  let run: DocBlock[] = [];
-  const flushRun = () => {
-    if (run.length) parts.push(editor.blocksToMarkdownLossy(run).trim());
-    run = [];
-  };
-  for (const b of blocks) {
-    if (b.type !== "callout") {
-      run.push(b);
-      continue;
-    }
-    flushRun();
-    const text = editor.blocksToMarkdownLossy([{ type: "paragraph", content: b.content }]).trim();
-    parts.push(calloutToMarkdown(b.props.kind, text));
-  }
-  flushRun();
-  return markdownToWiki(parts.filter(Boolean).join("\n\n")) + "\n";
 }
 
 /**

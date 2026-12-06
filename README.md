@@ -86,6 +86,27 @@ parent:
 
 The folder is a database like any other (`kind: pages` in its `_database.yaml`), so pages can have properties too. A page's parent can be any page (another page, a task, a project), and a task's Parent can be a page. Claude creates them with `create_page` and database `pages`.
 
+Page text is plain markdown. What markdown can't express is saved in forms Obsidian also shows or hides:
+
+- Callouts are Obsidian callouts (`> [!tip]`).
+- Underline and text or highlight colours are inline HTML: `<u>…</u>`, `<span style="color: red; background-color: yellow">…</span>`.
+- Toggles, and blocks with a colour, an alignment, an image width or blocks indented under them, sit between two HTML comments. The first block inside is the block itself, the rest are inside it:
+
+  ```markdown
+  <!-- toggle -->
+  ## A toggle heading (a plain line makes a toggle list item)
+
+  What's inside the toggle.
+
+  <!-- /toggle -->
+
+  <!-- block {"textAlignment":"center"} -->
+  A centred paragraph.
+  <!-- /block -->
+  ```
+
+- An empty line between blocks is a paragraph holding only `&nbsp;`.
+
 ## Layers
 
 Projects can have layers in between, e.g. **Job Applications → Acme → "Prepare for the technical interview"**:
