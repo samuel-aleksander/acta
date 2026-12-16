@@ -6,6 +6,7 @@ import { CalendarView } from "./CalendarView.tsx";
 import { DatabaseView } from "./DatabaseView.tsx";
 import { useLive, useLiveQuery } from "./live.tsx";
 import { PageView } from "./PageView.tsx";
+import { ClaudeMark, ReviewView, useReviewSummary } from "./Review.tsx";
 import { go, href, useRoute } from "./router.ts";
 
 export function App() {
@@ -47,7 +48,7 @@ export function App() {
       ) : (
         <Sidebar
           databases={databases ?? []}
-          active={route.name === "db" ? route.db : route.name === "calendar" ? "#calendar" : undefined}
+          active={route.name === "db" ? route.db : route.name === "calendar" ? "#calendar" : route.name === "review" ? "#review" : undefined}
           activePage={route.name === "page" ? route.id : undefined}
           onHide={() => setHidden(true)}
         />
@@ -57,6 +58,7 @@ export function App() {
         {databases && route.name === "db" && <DatabaseView key={route.db} dbId={route.db} viewIndex={route.view} databases={databases} />}
         {databases && route.name === "page" && <PageView key={route.id} id={route.id} databases={databases} />}
         {databases && route.name === "calendar" && <CalendarView databases={databases} />}
+        {databases && route.name === "review" && <ReviewView databases={databases} />}
         {databases && route.name === "home" && databases.length === 0 && <div className="empty">No databases yet. Create one from the sidebar.</div>}
       </main>
     </div>
@@ -68,6 +70,7 @@ const HIDDEN_KEY = "acta.sidebar.hidden";
 function Sidebar({ databases, active, activePage, onHide }: { databases: DatabaseInfo[]; active?: string; activePage?: string; onHide: () => void }) {
   const pop = usePopover();
   const pagesDb = databases.find((d) => d.schema.kind === "pages");
+  const review = useReviewSummary();
   return (
     <aside className="sidebar">
       <div className="brand">
@@ -80,6 +83,13 @@ function Sidebar({ databases, active, activePage, onHide }: { databases: Databas
         <span className="side-icon">📅</span>
         <span className="side-name">Calendar</span>
       </a>
+      {(review.count > 0 || active === "#review") && (
+        <a href={href({ name: "review" })} className={`side-item${active === "#review" ? " active" : ""}`} title="Changes Claude made that you haven't reviewed">
+          <span className="side-icon claude-mark">✦</span>
+          <span className="side-name">Review</span>
+          {review.count > 0 && <span className="side-badge">{review.count}</span>}
+        </a>
+      )}
       <PageTree pagesDb={pagesDb} activePage={activePage} />
       <div className="side-label">Databases</div>
       <nav>
@@ -165,6 +175,7 @@ function PageTree({ pagesDb, activePage }: { pagesDb?: DatabaseInfo; activePage?
           </button>
           <span className="side-icon">{p.icon ?? "📄"}</span>
           <span className="side-name">{p.title}</span>
+          <ClaudeMark pageId={p.id} />
           <button
             className="tree-add"
             title="Add a page inside"

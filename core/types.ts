@@ -219,8 +219,68 @@ export interface CalendarSetup {
 export type Actor = "user" | "claude" | "external" | "google";
 
 export interface ChangeEvent {
-  kind: "page" | "database" | "vault";
+  /** "review": the list of Claude's changes waiting for review changed. */
+  kind: "page" | "database" | "vault" | "review";
   database?: string;
   page?: string;
   actor: Actor;
+}
+
+// ---------------------------------------------------------------- reviewing Claude's changes
+
+/** One line of a text diff. "gap" stands for `count` unchanged lines left out. */
+export interface DiffLine {
+  op: "same" | "add" | "del" | "gap";
+  text: string;
+  count?: number;
+}
+
+export interface ReviewPropChange {
+  key: string;
+  name: string;
+  before?: unknown;
+  after?: unknown;
+}
+
+/** One file changed by one of Claude's actions, as a readable diff. */
+export interface ReviewFile {
+  path: string;
+  /** Renames: where the file was before. */
+  oldPath?: string;
+  status: "added" | "modified" | "deleted" | "renamed";
+  kind: "page" | "schema" | "file";
+  /** Page files: the page (title as it is now, if it still exists). */
+  page?: PageRef;
+  /** Database the file belongs to (its folder), when it is one. */
+  database?: string;
+  /** Renamed pages: old and new title. */
+  rename?: { before: string; after: string };
+  properties: ReviewPropChange[];
+  body: DiffLine[];
+  /** Pages whose text changed: the text before this change, for highlighting it inside the editor. */
+  bodyBefore?: string;
+  /** ...and the text as Claude left it. */
+  bodyAfter?: string;
+  /** Schema files: what changed, one readable line each. */
+  schema: string[];
+}
+
+/** One action Claude took (one git commit), waiting for you to keep or undo it. */
+export interface ReviewChange {
+  /** The commit hash. */
+  id: string;
+  message: string;
+  /** ISO time. */
+  at: string;
+  /** Pages it touched; `created` when Claude made the page in this action. */
+  pages: (PageRef & { created?: boolean })[];
+  databases: string[];
+  files: ReviewFile[];
+}
+
+/** Which pages have Claude changes waiting for review (for markers in lists and the calendar). */
+export interface ReviewSummary {
+  count: number;
+  pages: Record<string, "created" | "edited">;
+  databases: string[];
 }

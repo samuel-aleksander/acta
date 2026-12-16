@@ -32,6 +32,8 @@
     "@modelcontextprotocol/sdk": "^1.32.2",
     "chokidar": "^5.0.0",
     "express": "^5.3.0",
+    "prosemirror-state": "^1.4.4",
+    "prosemirror-view": "^1.44.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "yaml": "^2.9.1",

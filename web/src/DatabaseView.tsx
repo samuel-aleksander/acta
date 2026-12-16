@@ -5,6 +5,7 @@ import { EmojiInput, goPage, PageLink, Popover, PropertyField, TYPE_ICONS, useDo
 import { useLive, useLiveQuery } from "./live.tsx";
 import { AddPropertyMenu, PropertyMenu } from "./PropertyMenus.tsx";
 import { go } from "./router.ts";
+import { ClaudeMark } from "./Review.tsx";
 
 export function DatabaseView({ dbId, viewIndex = 0, databases }: { dbId: string; viewIndex?: number; databases: DatabaseInfo[] }) {
   const { bump } = useLive();
@@ -306,6 +307,7 @@ function TableView({
                 </span>
                 <span className="row-icon">{p.icon ?? "📄"}</span>
                 <span className="row-title">{p.title}</span>
+                <ClaudeMark pageId={p.id} />
                 <span className="open-hint">Open</span>
               </td>
               {keys.map((k) => (
@@ -455,6 +457,7 @@ function BoardView({
                 <div className="card-title">
                   {p.icon && <span>{p.icon} </span>}
                   {p.title}
+                  <ClaudeMark pageId={p.id} />
                 </div>
                 {cardProps.map((k) =>
                   p.properties[k] !== undefined || p.relations[k]?.length ? (

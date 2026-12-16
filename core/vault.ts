@@ -1,9 +1,9 @@
 import { EventEmitter } from "node:events";
 import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rmdir, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { watch, type FSWatcher } from "chokidar";
-import { VaultGit } from "./git.ts";
+import { VaultGit, type CommitInfo } from "./git.ts";
 import { newId, propertyKey, slugify } from "./ids.ts";
 import {
   linkTarget,
@@ -16,6 +16,7 @@ import {
   toYaml,
 } from "./markdown.ts";
 import { applyQuery } from "./query.ts";
+import { diffPage, diffSchema, lineDiff, revertPage } from "./review.ts";
 import { describeRule, expand, formatRule, fromDate, isOccurrence, parseRule, presetRule, toDate } from "./recurrence.ts";
 import {
   ActaError,
@@ -48,6 +49,9 @@ import type {
   PageSummary,
   PropertyDef,
   ReverseProperty,
+  ReviewChange,
+  ReviewFile,
+  ReviewSummary,
   Sort,
   ViewDef,
 } from "./types.ts";
@@ -90,6 +94,28 @@ export interface NewDatabaseInput {
   views?: ViewDef[];
 }
 
+/** A change Claude made that you haven't kept or undone yet (stored in .git/acta-review.json). */
+interface ReviewEntry {
+  id: string;
+  message: string;
+  at: string;
+  pages: (PageRef & { created?: boolean })[];
+  databases: string[];
+}
+
+const REVIEW_FILE = "acta-review.json";
+/** Oldest unreviewed changes are forgotten (kept) past this many. */
+const REVIEW_LIMIT = 300;
+
+/** Folder of a vault-relative path ("" at the top). */
+function dirOf(rel: string): string {
+  const i = rel.lastIndexOf("/");
+  return i < 0 ? "" : rel.slice(0, i);
+}
+
+const isSchemaPath = (rel: string) => rel === SCHEMA_FILE || rel.endsWith(`/${SCHEMA_FILE}`);
+const isHiddenPath = (rel: string) => rel.split("/").some((part) => IGNORED_DIRS.has(part) || (part.startsWith(".") && part.length > 1));
+
 export interface QueryOptions {
   view?: string | number;
   filter?: Filter[];
@@ -118,6 +144,9 @@ export class Vault extends EventEmitter {
   private watcher: FSWatcher | null = null;
   private reloadTimer: NodeJS.Timeout | null = null;
   private pendingExternal = new Set<string>();
+  private reviewEntries: ReviewEntry[] = [];
+  private reviewFiles = new Map<string, ReviewFile[]>(); // commit -> diff (commits never change)
+  private reviewSave: Promise<unknown> = Promise.resolve();
   readonly git: VaultGit;
 
   constructor(
@@ -133,6 +162,8 @@ export class Vault extends EventEmitter {
   async open({ watchFiles = true } = {}): Promise<void> {
     await mkdir(this.root, { recursive: true });
     await this.git.init();
+    await this.loadReview();
+    this.git.onCommit = (info) => this.recordReview(info);
     this.touched.clear();
     await this.loadAll();
     if (this.touched.size) this.git.record("external", "Assign ids to pages added outside Acta", [...this.touched]);
@@ -264,11 +295,7 @@ export class Vault extends EventEmitter {
   }
 
   private async writePage(p: PageRecord): Promise<void> {
-    const { id, icon, dateCreated, dateModified, ...rest } = p.data;
-    const ordered: Record<string, unknown> = { id, ...(icon ? { icon } : {}), ...rest };
-    if (dateCreated) ordered.dateCreated = dateCreated;
-    if (dateModified) ordered.dateModified = dateModified;
-    await this.writeText(p.file, serializeMarkdown(ordered, p.body));
+    await this.writeText(p.file, pageText(p.data, p.body));
   }
 
   private async writeSchema(db: DbRecord): Promise<void> {
@@ -1339,9 +1366,297 @@ export class Vault extends EventEmitter {
     });
   }
 
+  // ---------------------------------------------------------------- reviewing Claude's changes
+  //
+  // Claude's changes are written straight away (it often builds on them in its next
+  // step) and each one is its own git commit. They wait here until you keep them, or
+  // undo them: undoing takes back that one change and keeps anything edited since.
+
+  private async loadReview(): Promise<void> {
+    if (!this.git.enabled) return;
+    try {
+      const raw = JSON.parse(await readFile(this.git.gitFile(REVIEW_FILE), "utf8")) as { pending?: ReviewEntry[] };
+      this.reviewEntries = Array.isArray(raw.pending) ? raw.pending : [];
+    } catch {
+      this.reviewEntries = [];
+    }
+  }
+
+  private saveReview(): Promise<unknown> {
+    const text = JSON.stringify({ pending: this.reviewEntries }, null, 2);
+    this.reviewSave = this.reviewSave
+      .then(() => writeFile(this.git.gitFile(REVIEW_FILE), text))
+      .catch((e) => console.warn(`[acta] couldn't save the review list: ${(e as Error).message}`));
+    return this.reviewSave;
+  }
+
+  /** After each commit: queue Claude's for review. */
+  private async recordReview(info: CommitInfo): Promise<void> {
+    if (info.actor !== "claude") return;
+    const files = (await this.git.commitFiles(info.hash)).filter((f) => !isHiddenPath(f.path));
+    if (!files.length) return;
+    const pages: ReviewEntry["pages"] = [];
+    const databases = new Set<string>();
+    for (const f of files) {
+      if (isSchemaPath(f.path)) {
+        databases.add(dirOf(f.path));
+        continue;
+      }
+      if (!f.path.endsWith(".md")) continue;
+      const text = f.status === "deleted" ? await this.git.fileAt(`${info.hash}^`, f.path) : await this.git.fileAt(info.hash, f.path);
+      const id = text === null ? undefined : parseMarkdown(text).data.id;
+      if (typeof id !== "string" || pages.some((p) => p.id === id)) continue;
+      const database = dirOf(f.path);
+      pages.push({ id, database, title: basename(f.path, ".md"), ...(f.status === "added" ? { created: true } : {}) });
+      if (this.dbs.has(database)) databases.add(database);
+    }
+    const message = info.messages.length === 1 ? info.messages[0] : `${info.messages[0]} (+${info.messages.length - 1} more)`;
+    this.reviewEntries.push({ id: info.hash, message, at: info.at, pages, databases: [...databases] });
+    if (this.reviewEntries.length > REVIEW_LIMIT) this.reviewEntries = this.reviewEntries.slice(-REVIEW_LIMIT);
+    await this.saveReview();
+    this.emit("change", { kind: "review", actor: "claude" } satisfies ChangeEvent);
+  }
+
+  /** Which pages have changes waiting for review, for markers in lists and the calendar. */
+  reviewSummary(): ReviewSummary {
+    const pages: ReviewSummary["pages"] = {};
+    const databases = new Set<string>();
+    for (const e of this.reviewEntries) {
+      for (const p of e.pages) {
+        if (!this.pages.has(p.id)) continue;
+        if (p.created) pages[p.id] = "created";
+        else pages[p.id] ??= "edited";
+      }
+      for (const d of e.databases) databases.add(d);
+    }
+    return { count: this.reviewEntries.length, pages, databases: [...databases] };
+  }
+
+  /** Claude's changes waiting for review, newest first, with readable diffs. Optionally only those touching a page. */
+  async reviewChanges(opts: { page?: string } = {}): Promise<ReviewChange[]> {
+    const entries = [...this.reviewEntries].reverse().filter((e) => !opts.page || e.pages.some((p) => p.id === opts.page));
+    const out: ReviewChange[] = [];
+    for (const e of entries) {
+      let files = this.reviewFiles.get(e.id);
+      if (!files) {
+        files = await this.commitDiff(e.id);
+        this.reviewFiles.set(e.id, files);
+      }
+      out.push({
+        id: e.id,
+        message: e.message,
+        at: e.at,
+        pages: e.pages.map((p) => {
+          const now = this.pages.get(p.id);
+          return now ? { ...this.ref(now), ...(p.created ? { created: true } : {}) } : { ...p, id: "" };
+        }),
+        databases: e.databases,
+        files: files.map((f) => {
+          const now = f.page && this.pages.get(f.page.id);
+          return f.page ? { ...f, page: now ? this.ref(now) : { ...f.page, id: "" } } : f;
+        }),
+      });
+    }
+    return out;
+  }
+
+  /** A commit's changes as readable diffs. */
+  private async commitDiff(hash: string): Promise<ReviewFile[]> {
+    const out: ReviewFile[] = [];
+    for (const f of await this.git.commitFiles(hash)) {
+      if (isHiddenPath(f.path)) continue;
+      const before = f.status === "added" ? null : await this.git.fileAt(`${hash}^`, f.oldPath ?? f.path);
+      const after = f.status === "deleted" ? null : await this.git.fileAt(hash, f.path);
+      const database = dirOf(f.path);
+      const base: ReviewFile = { path: f.path, oldPath: f.oldPath, status: f.status, kind: "file", properties: [], body: [], schema: [] };
+      if (isSchemaPath(f.path)) {
+        out.push({ ...base, kind: "schema", database, schema: diffSchema(before, after) });
+      } else if (f.path.endsWith(".md")) {
+        const db = this.dbs.get(database);
+        const { properties, body } = diffPage(before, after, db?.schema.properties);
+        const id = parseMarkdown(after ?? before ?? "").data.id;
+        out.push({
+          ...base,
+          kind: db ? "page" : "file",
+          database: db ? database : undefined,
+          page: db && typeof id === "string" ? { id, database, title: basename(f.path, ".md") } : undefined,
+          rename: f.oldPath ? { before: basename(f.oldPath, ".md"), after: basename(f.path, ".md") } : undefined,
+          properties,
+          body,
+          ...(body.length ? { bodyBefore: before === null ? "" : parseMarkdown(before).body, bodyAfter: after === null ? "" : parseMarkdown(after).body } : {}),
+        });
+      } else {
+        out.push({ ...base, body: lineDiff(before ?? "", after ?? "") });
+      }
+    }
+    return out;
+  }
+
+  /** Keep a change (or "all"): it stays as it is and leaves the review list. */
+  async keepChange(id: string): Promise<ReviewSummary> {
+    const before = this.reviewEntries.length;
+    this.reviewEntries = id === "all" ? [] : this.reviewEntries.filter((e) => e.id !== id);
+    if (this.reviewEntries.length === before && id !== "all") throw new ActaError("That change isn't waiting for review.", 404);
+    await this.saveReview();
+    this.emit("change", { kind: "review", actor: "user" } satisfies ChangeEvent);
+    return this.reviewSummary();
+  }
+
+  /**
+   * Undo one of Claude's changes. Edits made after it are kept: properties go back
+   * only where they still hold Claude's value, and text is merged. If something
+   * changed since in a way that clashes, nothing is touched and the error says what.
+   */
+  undoChange(id: string): Promise<ReviewSummary> {
+    return this.run("user", async () => {
+      const entry = this.reviewEntries.find((e) => e.id === id);
+      if (!entry) throw new ActaError("That change isn't waiting for review.", 404);
+      await this.git.flush(); // your earlier batched edits go in their own commit, before the undo
+      await this.revertCommit(entry.id);
+      this.reviewEntries = this.reviewEntries.filter((e) => e !== entry);
+      await this.saveReview();
+      this.changed({ kind: "vault", actor: "user" }, `Undo Claude's change: ${entry.message}`);
+      void this.git.flush(); // its own commit, not part of a later batch
+      return this.reviewSummary();
+    });
+  }
+
+  /** Undo every change waiting for review, newest first. Ones that clash with later edits stay listed. */
+  async undoAll(): Promise<{ undone: number; failed: { id: string; message: string; error: string }[]; summary: ReviewSummary }> {
+    let undone = 0;
+    const failed: { id: string; message: string; error: string }[] = [];
+    for (const e of [...this.reviewEntries].reverse()) {
+      try {
+        await this.undoChange(e.id);
+        undone++;
+      } catch (err) {
+        failed.push({ id: e.id, message: e.message, error: (err as Error).message });
+      }
+    }
+    return { undone, failed, summary: this.reviewSummary() };
+  }
+
+  private async revertCommit(hash: string): Promise<void> {
+    type Step = { kind: "write"; path: string; text: string } | { kind: "remove"; path: string } | { kind: "trash"; path: string };
+    const steps: Step[] = [];
+    const conflicts: string[] = [];
+    const read = async (rel: string) => {
+      try {
+        return await readFile(join(this.root, rel), "utf8");
+      } catch {
+        return null;
+      }
+    };
+    const label = (rel: string) =>
+      isSchemaPath(rel) ? `the ${this.dbs.get(dirOf(rel))?.schema.name ?? dirOf(rel)} database settings` : `"${basename(rel, ".md")}"`;
+    const merge3 = (c: string, b: string, o: string) => this.git.merge3(c, b, o);
+
+    for (const f of await this.git.commitFiles(hash)) {
+      if (isHiddenPath(f.path)) continue;
+      const beforePath = f.oldPath ?? f.path;
+      const before = f.status === "added" ? null : await this.git.fileAt(`${hash}^`, beforePath);
+      const after = f.status === "deleted" ? null : await this.git.fileAt(hash, f.path);
+      const isPage = f.path.endsWith(".md");
+      if (after === null) {
+        // Claude deleted it: bring it back.
+        const current = await read(beforePath);
+        if (current === null && before !== null) steps.push({ kind: "write", path: beforePath, text: before });
+        else if (current !== before) conflicts.push(`${label(beforePath)} exists again`);
+        continue;
+      }
+      const current = await read(f.path);
+      if (before === null) {
+        // Claude created it: pages go to the trash (recoverable), other files are removed.
+        if (current === null) continue;
+        if (isPage) steps.push({ kind: "trash", path: f.path });
+        else if (current !== after) conflicts.push(`${label(f.path)} changed since`);
+        else if (isSchemaPath(f.path) && (await readdir(join(this.root, dirOf(f.path)))).some((n) => n.endsWith(".md"))) {
+          conflicts.push(`the ${this.dbs.get(dirOf(f.path))?.schema.name ?? dirOf(f.path)} database has pages now`);
+        } else steps.push({ kind: "remove", path: f.path });
+        continue;
+      }
+      if (current === null) {
+        conflicts.push(`${label(f.path)} was deleted since`);
+        continue;
+      }
+      let text: string;
+      if (current === after) text = before;
+      else if (isPage) {
+        const r = await revertPage(current, after, before, merge3);
+        if ("conflicts" in r) {
+          conflicts.push(`${label(f.path)}: ${r.conflicts.join(", ")} changed again since`);
+          continue;
+        }
+        text = pageText({ ...r.data, dateModified: now() }, r.body);
+      } else {
+        const m = await this.git.merge3(current, after, before);
+        if (m.conflict) {
+          conflicts.push(`${label(f.path)} changed again since`);
+          continue;
+        }
+        text = m.text;
+      }
+      if (beforePath !== f.path) {
+        // Renamed: move it back, unless the old name is taken now.
+        if (beforePath.toLowerCase() !== f.path.toLowerCase() && existsSync(join(this.root, beforePath))) {
+          conflicts.push(`there's another "${basename(beforePath, ".md")}" now`);
+          continue;
+        }
+        steps.push({ kind: "remove", path: f.path }, { kind: "write", path: beforePath, text });
+      } else steps.push({ kind: "write", path: f.path, text });
+    }
+    if (conflicts.length) throw new ActaError(`Can't undo this change: ${conflicts.join("; ")}. Change it by hand instead.`, 409);
+
+    const forget = (abs: string) => {
+      for (const p of this.pages.values()) if (p.file === abs) this.pages.delete(p.id);
+    };
+    for (const step of steps) {
+      const abs = join(this.root, ...step.path.split("/"));
+      if (step.kind === "remove") {
+        this.expectedRemovals.add(abs);
+        this.touched.add(step.path);
+        await unlink(abs);
+        forget(abs);
+        if (isSchemaPath(step.path)) await rmdir(dirname(abs)).catch(() => undefined); // only if empty
+      } else if (step.kind === "trash") {
+        const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+        const to = join(this.root, ".trash", dirOf(step.path), `${basename(step.path, ".md")} (${stamp}).md`);
+        await this.moveFile(abs, to);
+        this.recentWrites.delete(to);
+        forget(abs);
+      }
+    }
+    for (const step of steps) if (step.kind === "write") await this.writeText(join(this.root, ...step.path.split("/")), step.text);
+
+    // Read back what changed, as if edited outside the app.
+    const schemaDirs = new Set(steps.filter((s) => isSchemaPath(s.path)).map((s) => dirOf(s.path)));
+    for (const dir of schemaDirs) {
+      const abs = join(this.root, ...dir.split("/"));
+      if (existsSync(join(abs, SCHEMA_FILE))) await this.loadDatabase(abs);
+      else {
+        this.dbs.delete(dir);
+        for (const p of [...this.pages.values()]) if (p.database === dir) this.pages.delete(p.id);
+      }
+    }
+    for (const step of steps) {
+      if (step.kind !== "write" || !step.path.endsWith(".md")) continue;
+      const db = this.dbs.get(dirOf(step.path));
+      if (db && !schemaDirs.has(db.id)) await this.loadPage(db.id, join(this.root, ...step.path.split("/")));
+    }
+  }
+
   history(limit?: number) {
     return this.git.log(limit);
   }
+}
+
+/** A page file's text: id and icon first, dates last. */
+function pageText(data: Record<string, unknown>, body: string): string {
+  const { id, icon, dateCreated, dateModified, ...rest } = data;
+  const ordered: Record<string, unknown> = { id, ...(icon ? { icon } : {}), ...rest };
+  if (dateCreated) ordered.dateCreated = dateCreated;
+  if (dateModified) ordered.dateModified = dateModified;
+  return serializeMarkdown(ordered, body);
 }
 
 /** Occurrences of a block in [from, to); repeating blocks never look more than ~400 days ahead. */

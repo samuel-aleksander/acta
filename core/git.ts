@@ -1,8 +1,24 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Actor } from "./types.ts";
+
+/** A commit Acta just made: who, what, and which vault paths it holds. */
+export interface CommitInfo {
+  hash: string;
+  actor: Actor;
+  messages: string[];
+  at: string;
+}
+
+/** One file changed by a commit. Renames keep both paths. */
+export interface CommitFile {
+  status: "added" | "modified" | "deleted" | "renamed";
+  path: string;
+  oldPath?: string;
+}
 
 const AUTHORS: Record<Actor, string> = {
   user: "You (via Acta)",
@@ -25,6 +41,8 @@ export class VaultGit {
   private timer: NodeJS.Timeout | null = null;
   private queue: Promise<unknown> = Promise.resolve();
   enabled = true;
+  /** Called after each commit Acta makes (e.g. to queue Claude's changes for review). */
+  onCommit?: (info: CommitInfo) => void | Promise<void>;
 
   constructor(
     private root: string,
@@ -33,8 +51,8 @@ export class VaultGit {
 
   private git(args: string[], env: Record<string, string> = {}): Promise<string> {
     return new Promise((resolve, reject) => {
-      execFile("git", args, { cwd: this.root, env: { ...process.env, ...env } }, (err, stdout, stderr) => {
-        if (err) reject(new Error(stderr || err.message));
+      execFile("git", args, { cwd: this.root, env: { ...process.env, ...env }, maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
+        if (err) reject(Object.assign(new Error(stderr || err.message), { code: err.code, stdout }));
         else resolve(stdout);
       });
     });
@@ -132,6 +150,68 @@ export class VaultGit {
       GIT_COMMITTER_NAME: name,
       GIT_COMMITTER_EMAIL: "acta@localhost",
     });
+    if (!this.onCommit) return;
+    const hash = (await this.git(["rev-parse", "HEAD"])).trim();
+    try {
+      await this.onCommit({ hash, actor, messages, at: new Date().toISOString() });
+    } catch (e) {
+      console.warn(`[acta] after-commit hook failed: ${(e as Error).message}`);
+    }
+  }
+
+  /** Path of a file inside the vault's .git folder (for Acta's own state, never committed). */
+  gitFile(name: string): string {
+    return join(this.root, ".git", name);
+  }
+
+  /** The files a commit changed, compared with its parent. */
+  async commitFiles(hash: string): Promise<CommitFile[]> {
+    const out = await this.git(["diff-tree", "--root", "--no-commit-id", "-r", "-M", "-z", "--name-status", hash]);
+    const parts = out.split("\0").filter(Boolean);
+    const files: CommitFile[] = [];
+    for (let i = 0; i < parts.length; ) {
+      const code = parts[i++];
+      if (code.startsWith("R")) {
+        const oldPath = parts[i++];
+        const path = parts[i++];
+        files.push({ status: "renamed", path, oldPath });
+      } else {
+        const path = parts[i++];
+        files.push({ status: code === "A" ? "added" : code === "D" ? "deleted" : "modified", path });
+      }
+    }
+    return files;
+  }
+
+  /** A file's text at a revision (e.g. "abc123" or "abc123^"), or null if it didn't exist there. */
+  async fileAt(rev: string, path: string): Promise<string | null> {
+    try {
+      return await this.git(["show", `${rev}:${path}`]);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Three-way merge of plain text: the change from `base` to `other` applied on top
+   * of `current`. Used to take back one change while keeping later edits.
+   */
+  async merge3(current: string, base: string, other: string): Promise<{ text: string; conflict: boolean }> {
+    const dir = await mkdtemp(join(tmpdir(), "acta-merge-"));
+    try {
+      const [c, b, o] = ["current", "base", "other"].map((n) => join(dir, n));
+      await Promise.all([writeFile(c, current), writeFile(b, base), writeFile(o, other)]);
+      try {
+        return { text: await this.git(["merge-file", "-p", c, b, o]), conflict: false };
+      } catch (e) {
+        const err = e as { code?: number; stdout?: string };
+        // A positive exit code is the number of conflicts; the merged text (with markers) is on stdout.
+        if (typeof err.code === "number" && err.code > 0) return { text: err.stdout ?? "", conflict: true };
+        throw e;
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   }
 
   /** Recent commits touching a path (for page history later). */

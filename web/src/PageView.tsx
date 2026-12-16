@@ -5,6 +5,7 @@ import { EmojiInput, goPage, PageLink, PropertyField, TYPE_ICONS, formatDate, us
 import { Editor } from "./Editor.tsx";
 import { useLive, useLiveQuery } from "./live.tsx";
 import { AddPropertyMenu, PropertyMenu } from "./PropertyMenus.tsx";
+import { PageReviewBanner, usePageReview } from "./Review.tsx";
 import { go, href } from "./router.ts";
 
 export function PageView({ id, databases }: { id: string; databases: DatabaseInfo[] }) {
@@ -13,6 +14,8 @@ export function PageView({ id, databases }: { id: string; databases: DatabaseInf
   const [title, setTitle] = useState<string | null>(null);
   const [menu, setMenu] = useState<{ key: string; anchor: DOMRect } | null>(null);
   const add = usePopover();
+  const review = usePageReview(id);
+  const [highlight, setHighlight] = useState(true);
   useDocumentTitle(page?.title);
   // Opened by title (a [[link]] in page text): switch the address to the page's id.
   useEffect(() => {
@@ -84,6 +87,12 @@ export function PageView({ id, databases }: { id: string; databases: DatabaseInf
           Delete
         </button>
       </div>
+      <PageReviewBanner
+        pageId={page.id}
+        changes={review.changes}
+        databases={databases}
+        highlights={review.textBefore !== undefined ? { on: highlight, toggle: () => setHighlight((h) => !h) } : undefined}
+      />
       <div className="page-head">
         <EmojiInput value={page.icon} onChange={(icon) => api.updatePage(page.id, { icon }).then(bump)} />
         <input
@@ -99,7 +108,7 @@ export function PageView({ id, databases }: { id: string; databases: DatabaseInf
       </div>
       <div className="props">
         {Object.entries(db.schema.properties).map(([k, def]) => (
-          <div className="prop-row" key={k}>
+          <div className={`prop-row${review.changedKeys.has(k) ? " claude-changed" : ""}`} key={k} title={review.changedKeys.has(k) ? "Changed by Claude, waiting for review" : undefined}>
             <div className="prop-label" onClick={(e) => setMenu({ key: k, anchor: e.currentTarget.getBoundingClientRect() })}>
               <span className="type-icon">{TYPE_ICONS[def.type]}</span> {propName(k, def)}
             </div>
@@ -145,6 +154,8 @@ export function PageView({ id, databases }: { id: string; databases: DatabaseInf
       <Editor
         key={page.id}
         markdown={page.body}
+        highlightFrom={highlight ? review.textBefore : undefined}
+        highlightClaudeText={review.textAfter}
         // The new page goes inside this one, whatever it is (a page, a task, a project).
         onNewPage={async () => {
           const created = await api.createFreePage({ title: "Untitled", parent: page.id });

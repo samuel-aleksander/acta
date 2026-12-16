@@ -7,6 +7,8 @@ import type {
   PageRef,
   PageSummary,
   PropertyDef,
+  ReviewChange,
+  ReviewSummary,
   TimeBlock,
   ViewDef,
 } from "../../core/types.ts";
@@ -68,6 +70,13 @@ export const api = {
   googleCalendars: () => call<GoogleCalendars>("GET", "/google/calendars"),
   setGoogleCalendars: (shown: string[]) => call<GoogleCalendars>("PUT", "/google/calendars", { shown }),
   googleEvents: (from: string, to: string) => call<GoogleEvent[]>("GET", `/google/events?from=${enc(from)}&to=${enc(to)}`),
+  /** Claude's changes waiting for review, newest first (optionally only those touching a page). */
+  review: (page?: string) => call<ReviewChange[]>("GET", `/review${page ? `?page=${enc(page)}` : ""}`),
+  reviewSummary: () => call<ReviewSummary>("GET", "/review/summary"),
+  keepChange: (id: string) => call<ReviewSummary>("POST", `/review/${enc(id)}/keep`),
+  undoChange: (id: string) => call<ReviewSummary>("POST", `/review/${enc(id)}/undo`),
+  keepAll: () => call<ReviewSummary>("POST", "/review/keep-all"),
+  undoAll: () => call<{ undone: number; failed: { id: string; message: string; error: string }[] }>("POST", "/review/undo-all"),
   search: (q: string, db?: string) => call<PageRef[]>("GET", `/search?q=${enc(q)}${db ? `&db=${enc(db)}` : ""}`),
 };
 

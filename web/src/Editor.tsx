@@ -3,6 +3,7 @@ import { filterSuggestionItems, insertOrUpdateBlockForSlashMenu } from "@blockno
 import { getDefaultReactSlashMenuItems, SuggestionMenuController, useCreateBlockNote } from "@blocknote/react";
 import { BlockNoteView } from "@blocknote/mantine";
 import { go } from "./router.ts";
+import { claudeChangesExtension, showChanges } from "./changeHighlights.ts";
 import { blocksToMarkdown, markdownToBlocks, PAGE_HREF, pageHref, schema } from "./pageMarkdown.ts";
 import "@blocknote/core/fonts/inter.css";
 import "@blocknote/mantine/style.css";
@@ -27,13 +28,19 @@ export function Editor({
   markdown,
   onSave,
   onNewPage,
+  highlightFrom,
+  highlightClaudeText,
 }: {
   markdown: string;
+  /** The text before Claude's unreviewed changes: what changed since is highlighted. */
+  highlightFrom?: string;
+  /** The text as Claude left it, so edits made since aren't marked as Claude's. */
+  highlightClaudeText?: string;
   onSave: (md: string) => Promise<void>;
   /** "/page": creates a page (inside this one) and returns it, so the editor can link to it. */
   onNewPage?: () => Promise<{ id: string; title: string }>;
 }) {
-  const editor = useCreateBlockNote({ schema });
+  const editor = useCreateBlockNote({ schema, extensions: [claudeChangesExtension] });
   const dark = useDarkMode();
   const ready = useRef(false);
   const lastSynced = useRef<string | null>(null);
@@ -41,14 +48,35 @@ export function Editor({
   const dirty = useRef(false);
   const [status, setStatus] = useState<"" | "saving" | "saved">("");
 
+  // Claude's changes are highlighted against this text. They're worked out again when the
+  // text comes from elsewhere (loading, Claude, another app); while you type here they
+  // just move along with your edits, so your own words aren't marked as Claude's.
+  const highlightRef = useRef({ from: highlightFrom, claude: highlightClaudeText });
+  highlightRef.current = { from: highlightFrom, claude: highlightClaudeText };
+  const [synced, setSynced] = useState(0);
+
   useEffect(() => {
     if (dirty.current || markdown === lastSynced.current) return;
     ready.current = false;
     editor.replaceBlocks(editor.document, markdownToBlocks(editor, markdown));
     lastSynced.current = markdown;
+    setSynced((n) => n + 1);
     // Let BlockNote's own onChange from replaceBlocks pass before tracking edits.
     window.setTimeout(() => (ready.current = true), 0);
   }, [markdown, editor]);
+
+  useEffect(() => {
+    let frame = 0;
+    const apply = (tries: number) => {
+      try {
+        showChanges(editor, highlightRef.current.from, highlightRef.current.claude);
+      } catch {
+        if (tries > 0) frame = requestAnimationFrame(() => apply(tries - 1)); // not mounted yet
+      }
+    };
+    apply(20);
+    return () => cancelAnimationFrame(frame);
+  }, [highlightFrom, highlightClaudeText, synced, editor]);
 
   const flush = async () => {
     window.clearTimeout(timer.current);

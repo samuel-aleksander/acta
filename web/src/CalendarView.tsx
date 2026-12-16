@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { describeRule } from "../../core/recurrence.ts";
 import { chooseDialog, confirmDialog, notifyError } from "./dialogs.tsx";
+import { ClaudeMark } from "./Review.tsx";
 import FullCalendar from "@fullcalendar/react";
 import timeGridPlugin from "@fullcalendar/timegrid";
 import dayGridPlugin from "@fullcalendar/daygrid";
@@ -372,6 +373,7 @@ function EventChip({ arg }: { arg: EventContentArg }) {
   return (
     <div className="ev">
       <div className="ev-title">
+        {e && <ClaudeMark pageId={e.pageId} />}
         {e?.occurrence && <span className="rep">↻</span>}
         {arg.event.title}
       </div>

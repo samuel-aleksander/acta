@@ -85,6 +85,14 @@ export function apiRouter(vault: Vault): Router {
   r.get("/search", wrap((req) => vault.search(String(req.query.q ?? ""), req.query.db ? String(req.query.db) : undefined)));
   r.get("/history", wrap(() => vault.history(50)));
 
+  // Claude's changes waiting for review: keep them, or undo one (later edits are kept).
+  r.get("/review", wrap((req) => vault.reviewChanges({ page: req.query.page ? String(req.query.page) : undefined })));
+  r.get("/review/summary", wrap(() => vault.reviewSummary()));
+  r.post("/review/keep-all", wrap(() => vault.keepChange("all")));
+  r.post("/review/undo-all", wrap(() => vault.undoAll()));
+  r.post("/review/:id/keep", wrap((req) => vault.keepChange(p(req, "id"))));
+  r.post("/review/:id/undo", wrap((req) => vault.undoChange(p(req, "id"))));
+
   // Live updates: the UI refreshes when Claude, another app or another tab changes something.
   r.get("/events", (req, res) => {
     res.writeHead(200, {
