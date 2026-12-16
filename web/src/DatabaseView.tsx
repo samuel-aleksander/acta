@@ -4,26 +4,93 @@ import { api, propName, type DatabaseInfo, type Filter, type FilterOp, type Page
 import { EmojiInput, goPage, PageLink, Popover, PropertyField, TYPE_ICONS, useDocumentTitle, usePopover } from "./components.tsx";
 import { useLive, useLiveQuery } from "./live.tsx";
 import { AddPropertyMenu, PropertyMenu } from "./PropertyMenus.tsx";
-import { go } from "./router.ts";
+import { go, href } from "./router.ts";
 import { ClaudeMark } from "./Review.tsx";
 
 export function DatabaseView({ dbId, viewIndex = 0, databases }: { dbId: string; viewIndex?: number; databases: DatabaseInfo[] }) {
   const { bump } = useLive();
   const db = databases.find((d) => d.id === dbId);
-  const vi = db && viewIndex < db.schema.views.length ? viewIndex : 0;
-  const { data, error } = useLiveQuery(() => api.pages(dbId, vi), [dbId, vi]);
   const [name, setName] = useState<string | null>(null);
-  const addView = usePopover();
-  const settings = usePopover();
   useDocumentTitle(db?.schema.name);
   if (!db) return <div className="empty">Database “{dbId}” not found.</div>;
+
+  return (
+    <div className="db-view">
+      <div className="db-header">
+        <EmojiInput value={db.schema.icon} placeholder="🗂️" onChange={(icon) => api.updateDatabase(db.id, { icon }).then(bump)} />
+        <input
+          className="db-title"
+          value={name ?? db.schema.name}
+          onChange={(e) => setName(e.target.value)}
+          onBlur={() => {
+            if (name !== null && name.trim() && name !== db.schema.name) void api.updateDatabase(db.id, { name: name.trim() }).then(bump);
+            setName(null);
+          }}
+          onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
+        />
+      </div>
+      <PartOf db={db} />
+      <DatabaseBody db={db} databases={databases} viewIndex={viewIndex} onView={(i) => go({ name: "db", db: db.id, view: i })} />
+    </div>
+  );
+}
+
+/**
+ * A database shown inside a page: one that is part of the page (Applications inside Job
+ * Applications), or the pages that link to it through a relation (a project's Tasks,
+ * filtered to that project). Views and their settings are the database's own.
+ */
+export function EmbeddedDatabase({
+  db,
+  databases,
+  linkedTo,
+  title,
+}: {
+  db: DatabaseInfo;
+  databases: DatabaseInfo[];
+  /** Only pages whose `property` links to `page`; new ones get that link. */
+  linkedTo?: { property: string; page: PageRef };
+  /** Heading, when it isn't the database's name (e.g. the reverse relation's "Tasks"). */
+  title?: string;
+}) {
+  const [vi, setVi] = useState(0);
+  return (
+    <section className="embedded-db">
+      <a className="embedded-db-title" href={href({ name: "db", db: db.id })} title={`Open ${db.schema.name}`}>
+        <span>{db.schema.icon ?? "🗂️"}</span> {title ?? db.schema.name}
+      </a>
+      <DatabaseBody db={db} databases={databases} viewIndex={vi} onView={setVi} linkedTo={linkedTo} />
+    </section>
+  );
+}
+
+function DatabaseBody({
+  db,
+  databases,
+  viewIndex,
+  onView,
+  linkedTo,
+}: {
+  db: DatabaseInfo;
+  databases: DatabaseInfo[];
+  viewIndex: number;
+  onView: (i: number) => void;
+  linkedTo?: { property: string; page: PageRef };
+}) {
+  const { bump } = useLive();
+  const vi = viewIndex < db.schema.views.length ? viewIndex : 0;
+  const { data, error } = useLiveQuery(() => api.pages(db.id, vi), [db.id, vi]);
+  const addView = usePopover();
+  const settings = usePopover();
   const view = db.schema.views[vi];
-  const pages = data?.pages ?? [];
+  const pages = (data?.pages ?? []).filter((p) => !linkedTo || p.relations[linkedTo.property]?.some((r) => r.id === linkedTo.page.id));
 
   const createPage = async (title: string, properties: Record<string, unknown> = {}) => {
     // New rows inherit simple "is" filters of the current view, like Notion.
     const inherited: Record<string, unknown> = {};
     for (const f of view.filter ?? []) if (f.op === "is" && f.property !== "title") inherited[f.property] = f.value;
+    // Inside a page: link the new row to it (a new task in a project belongs to that project).
+    if (linkedTo) inherited[linkedTo.property] = [linkedTo.page.title];
     try {
       const page = await api.createPage(db.id, { title: title || "Untitled", properties: { ...inherited, ...properties } });
       bump();
@@ -43,25 +110,11 @@ export function DatabaseView({ dbId, viewIndex = 0, databases }: { dbId: string;
   };
 
   return (
-    <div className="db-view">
-      <div className="db-header">
-        <EmojiInput value={db.schema.icon} placeholder="🗂️" onChange={(icon) => api.updateDatabase(db.id, { icon }).then(bump)} />
-        <input
-          className="db-title"
-          value={name ?? db.schema.name}
-          onChange={(e) => setName(e.target.value)}
-          onBlur={() => {
-            if (name !== null && name.trim() && name !== db.schema.name) void api.updateDatabase(db.id, { name: name.trim() }).then(bump);
-            setName(null);
-          }}
-          onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLInputElement).blur()}
-        />
-      </div>
-      <PartOf db={db} />
+    <>
       <div className="view-bar">
         <div className="tabs">
           {db.schema.views.map((v, i) => (
-            <button key={i} className={`tab${i === vi ? " active" : ""}`} onClick={() => go({ name: "db", db: db.id, view: i })}>
+            <button key={i} className={`tab${i === vi ? " active" : ""}`} onClick={() => onView(i)}>
               {v.type === "board" ? "▥" : "▤"} {v.name}
             </button>
           ))}
@@ -70,7 +123,7 @@ export function DatabaseView({ dbId, viewIndex = 0, databases }: { dbId: string;
           </button>
         </div>
         <div className="row">
-          <span className="muted small">{data ? `${data.total} page${data.total === 1 ? "" : "s"}` : ""}</span>
+          <span className="muted small">{data ? `${pages.length} page${pages.length === 1 ? "" : "s"}` : ""}</span>
           <button className="btn ghost small" onClick={settings.open}>
             {(view.filter?.length ?? 0) + (view.sort?.length ?? 0) > 0 ? "● " : ""}View settings
           </button>
@@ -85,9 +138,9 @@ export function DatabaseView({ dbId, viewIndex = 0, databases }: { dbId: string;
       ) : (
         <TableView db={db} view={view} pages={pages} databases={databases} onCreate={createPage} onSaveView={saveView} />
       )}
-      {addView.anchor && <AddViewMenu db={db} anchor={addView.anchor} onClose={addView.close} />}
+      {addView.anchor && <AddViewMenu db={db} anchor={addView.anchor} onClose={addView.close} onAdded={onView} />}
       {settings.anchor && <ViewSettings db={db} viewIndex={vi} anchor={settings.anchor} onClose={settings.close} />}
-    </div>
+    </>
   );
 }
 
@@ -498,7 +551,7 @@ function BoardView({
 
 // ------------------------------------------------------------------ views
 
-function AddViewMenu({ db, anchor, onClose }: { db: DatabaseInfo; anchor: DOMRect; onClose: () => void }) {
+function AddViewMenu({ db, anchor, onClose, onAdded }: { db: DatabaseInfo; anchor: DOMRect; onClose: () => void; onAdded: (view: number) => void }) {
   const { bump } = useLive();
   const [name, setName] = useState("");
   const groupable = Object.entries(db.schema.properties).filter(([, d]) => d.type === "select" || d.type === "status");
@@ -507,7 +560,7 @@ function AddViewMenu({ db, anchor, onClose }: { db: DatabaseInfo; anchor: DOMRec
     try {
       await api.setViews(db.id, views);
       bump();
-      go({ name: "db", db: db.id, view: views.length - 1 });
+      onAdded(views.length - 1);
       onClose();
     } catch (e) {
       notifyError((e as Error).message);

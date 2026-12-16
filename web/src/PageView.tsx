@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { confirmDialog, notifyError, promptDialog } from "./dialogs.tsx";
 import { api, propName, type DatabaseInfo } from "./api.ts";
 import { EmojiInput, goPage, PageLink, PropertyField, TYPE_ICONS, formatDate, useDocumentTitle, usePopover } from "./components.tsx";
+import { EmbeddedDatabase } from "./DatabaseView.tsx";
 import { Editor } from "./Editor.tsx";
 import { useLive, useLiveQuery } from "./live.tsx";
 import { AddPropertyMenu, PropertyMenu } from "./PropertyMenus.tsx";
@@ -32,6 +33,13 @@ export function PageView({ id, databases }: { id: string; databases: DatabaseInf
   const reverse = db.reverse.filter((r) =>
     isDoc ? r.sourceDatabase === db.id || page.backlinks[r.key]?.length : !isFreePages(r.sourceDatabase) || page.backlinks[r.key]?.length,
   );
+  // Pages from other databases that link here (a project's tasks) show as a table under the
+  // text, like the databases that are part of this page; the rest stay as chips.
+  const ownDbs = databases.filter((d) => d.partOfPage?.id === page.id);
+  const linked = reverse.filter(
+    (r) => !isFreePages(r.sourceDatabase) && page.backlinks[r.key]?.length && !ownDbs.some((d) => d.id === r.sourceDatabase),
+  );
+  const chips = reverse.filter((r) => !linked.includes(r));
   // Breadcrumb starts at the top ancestor's database (e.g. Projects for a page inside a task).
   const rootDb = (isDoc && databases.find((d) => d.id === page.lineage[0]?.database)) || db;
 
@@ -115,7 +123,7 @@ export function PageView({ id, databases }: { id: string; databases: DatabaseInf
             <PropertyField db={db} page={page} propKey={k} className="prop-value" placeholder="Empty" />
           </div>
         ))}
-        {reverse.map((r) => (
+        {chips.map((r) => (
           <div className="prop-row" key={r.key}>
             <div className="prop-label computed" title={`Pages in ${r.sourceDatabase} that link here`}>
               <span className="type-icon">↖</span> {r.name}
@@ -170,6 +178,29 @@ export function PageView({ id, databases }: { id: string; databases: DatabaseInf
           }
         }}
       />
+      {linked.map((r) => {
+        const source = databases.find((d) => d.id === r.sourceDatabase);
+        return source && <EmbeddedDatabase key={r.key} db={source} databases={databases} title={r.name} linkedTo={{ property: r.sourceProperty, page }} />;
+      })}
+      {ownDbs.map((d) => (
+        <EmbeddedDatabase key={d.id} db={d} databases={databases} />
+      ))}
+      <button
+        className="btn ghost small add-inside"
+        title={`A database that is part of “${page.title}”, shown here and under it in the sidebar`}
+        onClick={async () => {
+          const name = await promptDialog(`New database inside “${page.title}”`, { placeholder: "Database name", confirmLabel: "Create" });
+          if (!name?.trim()) return;
+          try {
+            await api.createDatabase({ name: name.trim(), partOf: page.title });
+          } catch (e) {
+            notifyError((e as Error).message);
+          }
+          bump();
+        }}
+      >
+        + Add a database inside
+      </button>
       {menu && <PropertyMenu db={db} propKey={menu.key} anchor={menu.anchor} onClose={() => setMenu(null)} usedBy={db.pageCount} />}
       {add.anchor && <AddPropertyMenu db={db} anchor={add.anchor} onClose={add.close} databases={databases} />}
     </div>
