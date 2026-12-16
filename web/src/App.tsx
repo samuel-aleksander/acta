@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { notifyError } from "./dialogs.tsx";
-import { ANY_DATABASE, api, type DatabaseInfo, type PageSummary } from "./api.ts";
+import { api, type DatabaseInfo, type SidebarTree, type TreeNode } from "./api.ts";
 import { Popover, usePopover } from "./components.tsx";
 import { CalendarView } from "./CalendarView.tsx";
 import { DatabaseView } from "./DatabaseView.tsx";
@@ -69,8 +69,8 @@ const HIDDEN_KEY = "acta.sidebar.hidden";
 
 function Sidebar({ databases, active, activePage, onHide }: { databases: DatabaseInfo[]; active?: string; activePage?: string; onHide: () => void }) {
   const pop = usePopover();
-  const pagesDb = databases.find((d) => d.schema.kind === "pages");
   const review = useReviewSummary();
+  const { data: tree } = useLiveQuery(() => api.tree(), []);
   return (
     <aside className="sidebar">
       <div className="brand">
@@ -90,17 +90,7 @@ function Sidebar({ databases, active, activePage, onHide }: { databases: Databas
           {review.count > 0 && <span className="side-badge">{review.count}</span>}
         </a>
       )}
-      <PageTree pagesDb={pagesDb} activePage={activePage} />
-      <div className="side-label">Databases</div>
-      <nav>
-        {databases.filter((d) => d !== pagesDb).map((d) => (
-          <a key={d.id} href={href({ name: "db", db: d.id })} className={`side-item${d.id === active ? " active" : ""}`}>
-            <span className="side-icon">{d.schema.icon ?? "🗂️"}</span>
-            <span className="side-name">{d.schema.name}</span>
-            <span className="side-count">{d.pageCount}</span>
-          </a>
-        ))}
-      </nav>
+      <Tree tree={tree} databases={databases} active={activePage ?? active} />
       <button className="side-item add" onClick={pop.open}>
         <span className="side-icon">＋</span> New database
       </button>
@@ -111,45 +101,49 @@ function Sidebar({ databases, active, activePage, onHide }: { databases: Databas
 }
 
 const OPEN_KEY = "acta.sidebar.openPages";
+/** Key of a tree item in the remembered open set: page ids as they are, databases as "db:<id>". */
+const nodeKey = (n: TreeNode) => (n.kind === "database" ? `db:${n.id}` : n.id);
 
-/** Free-standing pages as a tree (nested through their Parent), Notion-style. */
-function PageTree({ pagesDb, activePage }: { pagesDb?: DatabaseInfo; activePage?: string }) {
+/**
+ * Pages and databases as one tree, nested by what they are part of: a database under its
+ * project, a page under its Parent. Projects show under their database; tasks only when
+ * something sits inside them.
+ */
+function Tree({ tree, databases, active }: { tree?: SidebarTree; databases: DatabaseInfo[]; active?: string }) {
   const { bump } = useLive();
-  const { data } = useLiveQuery(() => (pagesDb ? api.pages(pagesDb.id) : Promise.resolve(undefined)), [pagesDb?.id]);
   const [open, setOpen] = useState<Set<string>>(() => new Set(JSON.parse(localStorage.getItem(OPEN_KEY) ?? "[]") as string[]));
-  const toggle = (id: string, value?: boolean) =>
+  const update = (change: (next: Set<string>) => void) =>
     setOpen((prev) => {
       const next = new Set(prev);
-      if (value ?? !next.has(id)) next.add(id);
-      else next.delete(id);
+      change(next);
+      if (next.size === prev.size && [...next].every((k) => prev.has(k))) return prev;
       localStorage.setItem(OPEN_KEY, JSON.stringify([...next]));
       return next;
     });
+  const toggle = (key: string, value?: boolean) => update((next) => ((value ?? !next.has(key)) ? next.add(key) : next.delete(key)));
 
-  // Group by parent; a page whose parent is missing (deleted, renamed outside Acta) shows at the top level.
-  // Pages inside a task or project are left out: they're reached from that page.
-  const pages = [...(data?.pages ?? [])].sort((a, b) => a.created.localeCompare(b.created));
-  const ids = new Set(pages.map((p) => p.id));
-  // Same rule as the server's Vault.parentKey: the "parent" relation, else one to this database or to any.
-  const relations = Object.entries(pagesDb?.schema.properties ?? {}).filter(([, d]) => d.type === "relation");
-  const parentKey = (
-    relations.find(([k]) => k === "parent") ?? relations.find(([, d]) => d.database === pagesDb?.id || d.database === ANY_DATABASE)
-  )?.[0];
-  const parentOf = (p: PageSummary) => {
-    const id = parentKey ? p.relations[parentKey]?.[0]?.id : undefined;
-    return id && ids.has(id) && id !== p.id ? id : "";
-  };
-  const children = new Map<string, PageSummary[]>();
-  const insideOther = (p: PageSummary) => {
-    const id = parentKey ? p.relations[parentKey]?.[0]?.id : undefined;
-    return !!id && !ids.has(id);
-  };
-  for (const p of pages) if (!insideOther(p)) children.set(parentOf(p), [...(children.get(parentOf(p)) ?? []), p]);
+  // Open the way down to what's on screen, so it shows in the tree.
+  useEffect(() => {
+    if (!tree || !active) return;
+    const find = (list: TreeNode[], path: string[]): string[] | undefined => {
+      for (const n of list) {
+        if (n.id === active) return path;
+        const found = find(n.children, [...path, nodeKey(n)]);
+        if (found) return found;
+      }
+    };
+    const path = find([...tree.pages, ...tree.databases], []);
+    if (path?.length) update((next) => path.forEach((k) => next.add(k)));
+  }, [tree, active]);
 
-  const create = async (parent?: string) => {
+  const pagesDb = databases.find((d) => d.schema.kind === "pages");
+  const create = async (inside?: TreeNode) => {
     try {
-      const page = await api.createFreePage({ title: "Untitled", parent });
-      if (parent) toggle(parent, true);
+      const page =
+        inside?.kind === "database"
+          ? await api.createPage(inside.id, { title: "Untitled" })
+          : await api.createFreePage({ title: "Untitled", parent: inside?.id });
+      if (inside) toggle(nodeKey(inside), true);
       bump();
       go({ name: "page", id: page.id });
     } catch (e) {
@@ -157,37 +151,42 @@ function PageTree({ pagesDb, activePage }: { pagesDb?: DatabaseInfo; activePage?
     }
   };
 
-  const render = (p: PageSummary, depth: number, seen: Set<string>) => {
-    const kids = seen.has(p.id) ? [] : (children.get(p.id) ?? []);
-    const isOpen = open.has(p.id);
+  const render = (n: TreeNode, depth: number) => {
+    const key = nodeKey(n);
+    const isOpen = open.has(key);
+    const isDb = n.kind === "database";
     return (
-      <div key={p.id}>
-        <a href={href({ name: "page", id: p.id })} className={`side-item tree-item${p.id === activePage ? " active" : ""}`} style={{ paddingLeft: 4 + depth * 14 }}>
+      <div key={key}>
+        <a
+          href={href(isDb ? { name: "db", db: n.id } : { name: "page", id: n.id })}
+          className={`side-item tree-item${n.id === active ? " active" : ""}`}
+          style={{ paddingLeft: 4 + depth * 14 }}
+        >
           <button
             className="tree-toggle"
             title={isOpen ? "Collapse" : "Expand"}
             onClick={(e) => {
               e.preventDefault();
-              toggle(p.id);
+              toggle(key);
             }}
           >
-            {kids.length ? (isOpen ? "▾" : "▸") : ""}
+            {n.children.length ? (isOpen ? "▾" : "▸") : ""}
           </button>
-          <span className="side-icon">{p.icon ?? "📄"}</span>
-          <span className="side-name">{p.title}</span>
-          <ClaudeMark pageId={p.id} />
+          <span className="side-icon">{n.icon ?? (isDb ? "🗂️" : "📄")}</span>
+          <span className="side-name">{n.title}</span>
+          {isDb ? <span className="side-count">{n.count}</span> : <ClaudeMark pageId={n.id} />}
           <button
             className="tree-add"
-            title="Add a page inside"
+            title={isDb ? `New page in ${n.title}` : "Add a page inside"}
             onClick={(e) => {
               e.preventDefault();
-              void create(p.id);
+              void create(n);
             }}
           >
             ＋
           </button>
         </a>
-        {isOpen && kids.map((k) => render(k, depth + 1, new Set([...seen, p.id])))}
+        {isOpen && n.children.map((c) => render(c, depth + 1))}
       </div>
     );
   };
@@ -200,12 +199,14 @@ function PageTree({ pagesDb, activePage }: { pagesDb?: DatabaseInfo; activePage?
           ＋
         </button>
       </div>
-      <nav>{(children.get("") ?? []).map((p) => render(p, 0, new Set()))}</nav>
-      {!pages.length && (
+      <nav>{tree?.pages.map((n) => render(n, 0))}</nav>
+      {tree && !tree.pages.length && !pagesDb?.pageCount && (
         <button className="side-item add" onClick={() => void create()}>
           <span className="side-icon">＋</span> New page
         </button>
       )}
+      <div className="side-label">Databases</div>
+      <nav>{tree?.databases.map((n) => render(n, 0))}</nav>
     </>
   );
 }

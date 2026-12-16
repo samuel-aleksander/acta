@@ -9,6 +9,7 @@ import type {
   PropertyDef,
   ReviewChange,
   ReviewSummary,
+  SidebarTree,
   TimeBlock,
   ViewDef,
 } from "../../core/types.ts";
@@ -32,6 +33,8 @@ const enc = encodeURIComponent;
 
 export const api = {
   databases: () => call<DatabaseInfo[]>("GET", "/databases"),
+  /** The sidebar: databases and pages nested by what they are part of. */
+  tree: () => call<SidebarTree>("GET", "/tree"),
   database: (db: string) => call<DatabaseInfo>("GET", `/databases/${enc(db)}`),
   createDatabase: (input: { name: string; icon?: string; partOf?: string; properties?: Record<string, PropertyDef> }) => call<DatabaseInfo>("POST", "/databases", input),
   updateDatabase: (db: string, patch: { name?: string; icon?: string | null; partOf?: string | null }) => call<DatabaseInfo>("PATCH", `/databases/${enc(db)}`, patch),

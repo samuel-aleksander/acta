@@ -83,6 +83,7 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 1
 .tree-toggle:hover, .tree-add:hover { background: var(--bg-active); }
 .tree-item .tree-add { visibility: hidden; }
 .tree-item:hover .tree-add, .tree-add.visible { visibility: visible; }
+.tree-item:hover .side-count { display: none; }
 .tree-item .side-icon { width: 22px; }
 .side-foot { margin-top: auto; padding: 10px; }
 

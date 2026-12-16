@@ -160,6 +160,31 @@ export interface Page extends PageSummary {
   lineage: PageRef[];
 }
 
+/** One entry in the sidebar tree: a database or a page, with what sits inside it. */
+export interface TreeNode {
+  kind: "database" | "page";
+  /** Database id (its folder) or page id. */
+  id: string;
+  title: string;
+  icon?: string;
+  /** Pages: the database the page is in. */
+  database?: string;
+  /** Databases: how many pages they hold. */
+  count?: number;
+  children: TreeNode[];
+}
+
+/**
+ * The sidebar as one tree, built from links (nothing is nested on disk). A database sits
+ * under the page it is part of, a free-standing page under its Parent.
+ */
+export interface SidebarTree {
+  /** Top-level free-standing pages. */
+  pages: TreeNode[];
+  /** Top-level databases. */
+  databases: TreeNode[];
+}
+
 /** A planned block of time for a page (task) on the calendar. Times are local, "YYYY-MM-DDTHH:mm". */
 export interface TimeBlock {
   id: string;

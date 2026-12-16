@@ -22,6 +22,7 @@ export function apiRouter(vault: Vault): Router {
   const p = (req: Request, name: string) => String(req.params[name]);
 
   r.get("/databases", wrap(() => vault.listDatabases()));
+  r.get("/tree", wrap(() => vault.tree()));
   r.post("/databases", wrap((req) => vault.createDatabase(req.body, "user")));
   r.get("/databases/:db", wrap((req) => vault.getDatabase(p(req, "db"))));
   r.patch("/databases/:db", wrap((req) => vault.updateDatabase(p(req, "db"), req.body, "user")));

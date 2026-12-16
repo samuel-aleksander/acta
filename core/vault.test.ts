@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { seedDemo } from "./seed.ts";
+import type { TreeNode } from "./types.ts";
 import { Vault } from "./vault.ts";
 
 let dir: string;
@@ -153,5 +154,29 @@ describe("vault", () => {
     const notes = await vault.createFreePage({ title: "Copy drafts", parent: task.id }, "user");
     assert.deepEqual(notes.lineage.map((r) => r.title), ["Website Redesign", "Write landing page copy"]);
     assert.deepEqual(vault.getPage(task.id).backlinks["pages.parent"].map((r) => r.title), ["Copy drafts"]);
+  });
+
+  it("builds the sidebar tree from part-of and Parent links", async () => {
+    const outline = (n: TreeNode): string => (n.children.length ? `${n.title}(${n.children.map(outline).join(",")})` : n.title);
+    const tree = vault.tree();
+    assert.deepEqual(tree.pages.map(outline), ["Reading notes(Dune(Chapter 1))"]);
+    const projects = tree.databases.find((d) => d.id === "projects")!;
+    // Projects (colored) all show; Applications sits inside Job Applications.
+    assert.equal(outline(projects.children.find((c) => c.title === "Job Applications")!), "Job Applications(Applications)");
+    assert.deepEqual(tree.databases.map((d) => d.id), ["projects", "tasks"]);
+    // Tasks only show when something sits inside them.
+    assert.deepEqual(tree.databases.find((d) => d.id === "tasks")!.children.map(outline), ["Write landing page copy(Copy drafts)"]);
+
+    // Two databases each part of a page in the other: no endless loop, one ends up on top.
+    const a = await vault.createDatabase({ name: "Loop A", id: "loop-a" }, "user");
+    const b = await vault.createDatabase({ name: "Loop B", id: "loop-b" }, "user");
+    await vault.createPage(a.id, { title: "Page in A" }, "user");
+    await vault.createPage(b.id, { title: "Page in B" }, "user");
+    await vault.updateDatabase(a.id, { partOf: "Page in B" }, "user");
+    await vault.updateDatabase(b.id, { partOf: "Page in A" }, "user");
+    const all = (list: TreeNode[]): string[] => list.flatMap((n) => [n.title, ...all(n.children)]);
+    const again = vault.tree();
+    assert.deepEqual(all([...again.pages, ...again.databases]).filter((t) => t.startsWith("Loop")).sort(), ["Loop A", "Loop B"]);
+    await vault.updateDatabase(a.id, { partOf: null }, "user");
   });
 });

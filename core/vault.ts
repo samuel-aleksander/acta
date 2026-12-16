@@ -52,7 +52,9 @@ import type {
   ReviewChange,
   ReviewFile,
   ReviewSummary,
+  SidebarTree,
   Sort,
+  TreeNode,
   ViewDef,
 } from "./types.ts";
 
@@ -831,6 +833,81 @@ export class Vault extends EventEmitter {
       }
       return this.createPageIn(db, { ...input, properties }, actor);
     });
+  }
+
+  /**
+   * The sidebar as one tree, from links only (folders stay flat on disk):
+   * - a database sits under the page it is part of (Applications under Job Applications);
+   * - a free-standing page sits under its Parent, which can be a page in any database;
+   * - another database's pages show, under their database, when something sits inside
+   *   them or when they are projects (their database has a color). Tasks stay out.
+   */
+  tree(): SidebarTree {
+    const pagesDb = this.pagesDb();
+    const parentKey = pagesDb && this.parentKey(pagesDb);
+    // Item -> the item it sits under ("" = top level). Databases are keyed "db:<id>".
+    const parentOf = new Map<string, string>();
+    for (const db of this.dbs.values()) {
+      if (db === pagesDb) continue;
+      parentOf.set(`db:${db.id}`, this.partOfPage(db)?.id ?? "");
+    }
+    const byCreated = [...this.pages.values()].sort((a, b) => a.created.localeCompare(b.created));
+    for (const p of byCreated) {
+      if (!pagesDb || p.database !== pagesDb.id) continue;
+      const v = parentKey ? p.data[parentKey] : undefined;
+      const t = linkTarget(Array.isArray(v) ? v[0] : v);
+      const parent = t ? this.findByTitle(scope(pagesDb.schema.properties[parentKey!].database), t) : undefined;
+      parentOf.set(p.id, parent && parent.id !== p.id ? parent.id : "");
+    }
+    const holders = new Set(parentOf.values());
+    for (const p of byCreated) {
+      if (p.database === pagesDb?.id) continue;
+      const db = this.dbs.get(p.database);
+      if (db && (holders.has(p.id) || this.colorKey(db))) parentOf.set(p.id, `db:${db.id}`);
+    }
+    // A loop (a database part of one of its own pages): the item where it closes goes on top.
+    for (const start of parentOf.keys()) {
+      const seen = new Set<string>();
+      let cur = start;
+      while (cur && !seen.has(cur)) {
+        seen.add(cur);
+        const up = parentOf.get(cur);
+        cur = up !== undefined && parentOf.has(up) ? up : "";
+      }
+      if (cur) parentOf.set(cur, "");
+    }
+    // A parent that isn't in the tree (shouldn't happen): top level.
+    for (const [k, up] of parentOf) if (up && !parentOf.has(up)) parentOf.set(k, "");
+
+    const nodes = new Map<string, TreeNode>();
+    for (const k of parentOf.keys()) {
+      if (k.startsWith("db:")) {
+        const db = this.dbs.get(k.slice(3))!;
+        let count = 0;
+        for (const p of this.pages.values()) if (p.database === db.id) count++;
+        nodes.set(k, { kind: "database", id: db.id, title: db.schema.name, icon: db.schema.icon, count, children: [] });
+      } else {
+        const p = this.pages.get(k)!;
+        const icon = typeof p.data.icon === "string" ? p.data.icon : undefined;
+        nodes.set(k, { kind: "page", id: p.id, title: p.title, icon, database: p.database, children: [] });
+      }
+    }
+    const roots: TreeNode[] = [];
+    for (const [k, up] of parentOf) (up ? nodes.get(up)!.children : roots).push(nodes.get(k)!);
+    // Databases first (by name), then pages: free-standing ones in the order they were made, others by title.
+    const created = (n: TreeNode) => this.pages.get(n.id)?.created ?? "";
+    const order = (a: TreeNode, b: TreeNode) =>
+      a.kind !== b.kind
+        ? a.kind === "database" ? -1 : 1
+        : a.kind === "database" || a.database !== pagesDb?.id || b.database !== pagesDb?.id
+          ? a.title.localeCompare(b.title)
+          : created(a).localeCompare(created(b));
+    const sortAll = (list: TreeNode[]) => {
+      list.sort(order);
+      for (const n of list) sortAll(n.children);
+    };
+    sortAll(roots);
+    return { pages: roots.filter((n) => n.kind === "page"), databases: roots.filter((n) => n.kind === "database") };
   }
 
   /** Pages database: the relation that nests its pages (Parent). */
